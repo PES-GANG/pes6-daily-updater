@@ -264,27 +264,42 @@ impl PlayerIndex {
             if already_claimed.contains(&item.player.id) {
                 continue;
             }
-            // Compute name similarity
+            let item_tokens: Vec<&str> = item.folded_name.split_whitespace().collect();
+            let item_first = item_tokens.first().copied().unwrap_or("");
+            let target_first = tokens.first().copied().unwrap_or("");
+            let item_is_initial = item_tokens.len() >= 2 && item_first.len() == 1;
+            let target_is_initial = tokens.len() >= 2 && target_first.len() == 1;
+
+            // Compute name similarity (avoiding subset false positives like "Erick" vs "Erick Millalen"
+            // or different full first names like "Carlos Gonzalez" vs "Cesar Gonzalez")
             let name_score = if item.folded_name == target_folded {
                 100.0
-            } else if !target_surname.is_empty()
-                && item.surname == target_surname
-                && (item.initial == target_initial || item.folded_name == target_surname)
-            {
-                // Very common in PES 6 ("J. Bellingham" vs "Jude Bellingham", or "Bellingham")
-                if item.initial == target_initial && tokens.len() >= 2 {
-                    95.0
+            } else if !target_surname.is_empty() && item.surname == target_surname {
+                if tokens.len() >= 2 && item_tokens.len() >= 2 {
+                    if item_first == target_first {
+                        99.0
+                    } else if (item_is_initial || target_is_initial) && item.initial == target_initial
+                    {
+                        // PES 6 abbreviated format: "C. Gonzalez" vs "Cesar Gonzalez"
+                        94.0
+                    } else {
+                        // Two full, different first names ("Carlos" vs "Cesar") -> reject!
+                        continue;
+                    }
+                } else if item_tokens.len() == 1 && item.folded_name == target_surname && tokens.len() >= 2 {
+                    // PES 6 surname-only format ("Zampedri" vs "Fernando Zampedri"):
+                    // only accept if context (club/age/nat) strongly confirms it
+                    82.0
                 } else {
-                    84.0
+                    continue;
                 }
-            } else if !item.folded_shirt.is_empty()
-                && !target_surname.is_empty()
-                && item.folded_shirt == target_surname
-            {
-                80.0
+            } else if item_tokens.len() == 1 && tokens.len() >= 2 {
+                // Single-word PES 6 name that is NOT the surname (e.g. "Erick" vs "Erick Millalen")
+                // -> never match by first name alone!
+                continue;
             } else {
-                let r = fl_text::fuzz::token_set_ratio(&target_folded, &item.folded_name);
-                if r < 76.0 {
+                let r = fl_text::fuzz::token_sort_ratio(&target_folded, &item.folded_name);
+                if r < 86.0 {
                     continue;
                 }
                 r
