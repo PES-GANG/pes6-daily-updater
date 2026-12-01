@@ -8,5 +8,8 @@ pub mod pipeline;
 
 pub use config::{ProgressEvent, RunReport, UpdateOptions};
 pub use fallback_sources::FallbackSource;
-pub use paths::{app_data_dir, backups_dir, discover_option_files, reports_dir};
+pub use paths::{
+    app_data_dir, backups_dir, discover_option_files, load_manual_fotmob_ids,
+    parse_fotmob_id_input, reports_dir, save_manual_fotmob_ids,
+};
 pub use pipeline::{ProgressCallback, preview_fotmob_matches, run_update};

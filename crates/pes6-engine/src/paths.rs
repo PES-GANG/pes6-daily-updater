@@ -28,6 +28,49 @@ pub fn catalog_cache_path() -> PathBuf {
     cache_dir().join("fotmob_teams.json")
 }
 
+pub fn manual_ids_path() -> PathBuf {
+    app_data_dir().join("manual_fotmob_ids.json")
+}
+
+/// Load persisted manual FotMob IDs (`folded_club_name -> fotmob_id`).
+pub fn load_manual_fotmob_ids() -> std::collections::HashMap<String, i64> {
+    let path = manual_ids_path();
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Save manual FotMob IDs (`folded_club_name -> fotmob_id`) to `%LOCALAPPDATA%\PES6DailyEdit\manual_fotmob_ids.json`.
+pub fn save_manual_fotmob_ids(map: &std::collections::HashMap<String, i64>) {
+    let path = manual_ids_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(map) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
+/// Extract a positive FotMob team ID from either a raw number (`"9825"`)
+/// or a FotMob team URL (`"https://www.fotmob.com/teams/9825/overview/arsenal"`).
+pub fn parse_fotmob_id_input(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(id) = trimmed.parse::<i64>() {
+        return (id > 0).then_some(id);
+    }
+    if let Some(after) = trimmed.split("/teams/").nth(1) {
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(id) = digits.parse::<i64>() {
+            return (id > 0).then_some(id);
+        }
+    }
+    None
+}
+
 /// Auto-detect `KONAMI-WIN32PES6OPT` in standard PES 6 Documents save folders.
 pub fn discover_option_files() -> Vec<PathBuf> {
     let mut found = Vec::new();

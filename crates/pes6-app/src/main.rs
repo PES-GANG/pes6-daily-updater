@@ -10,7 +10,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use pes6_engine::{
-    FallbackSource, ProgressEvent, UpdateOptions, discover_option_files, preview_fotmob_matches,
+    FallbackSource, ProgressEvent, UpdateOptions, discover_option_files, load_manual_fotmob_ids,
+    parse_fotmob_id_input, preview_fotmob_matches,
 };
 use pes6_save::OptionFile;
 
@@ -50,6 +51,9 @@ enum Commands {
         /// Fuente alternativa si un club no existe en FotMob (auto|wikipedia-es|wikipedia-en|transfermarkt|besoccer|none)
         #[arg(long, default_value = "auto")]
         fallback: String,
+        /// IDs manuales de FotMob por club (ej: "Provincial Ovalle=123456,Colo-Colo=7815")
+        #[arg(long)]
+        fotmob_id: Option<String>,
         /// Limitar cantidad de clubes a procesar (útil para pruebas rápidas)
         #[arg(long)]
         max_clubs: Option<usize>,
@@ -142,6 +146,7 @@ fn main() -> Result<()> {
             no_cross_check,
             clubs,
             fallback,
+            fotmob_id,
             max_clubs,
         }) => {
             let fallback_source = FallbackSource::parse_cli(&fallback).ok_or_else(|| {
@@ -153,15 +158,39 @@ fn main() -> Result<()> {
                 .or_else(|| discover_option_files().into_iter().next())
                 .ok_or_else(|| anyhow::anyhow!("No se encontró KONAMI-WIN32PES6OPT; usa --save <ruta>"))?;
 
+            let of = OptionFile::load(&save_path)?;
+            let of_clubs = of.clubs();
+
+            let mut manual_fotmob_ids = std::collections::HashMap::new();
+            let saved_ids = load_manual_fotmob_ids();
+            for c in &of_clubs {
+                if let Some(&id) = saved_ids.get(&c.name.trim().to_lowercase()) {
+                    manual_fotmob_ids.insert(c.index, id);
+                }
+            }
+            if let Some(raw_pairs) = fotmob_id {
+                for pair in raw_pairs.split(',') {
+                    if let Some((club_q, id_str)) = pair.split_once('=') {
+                        if let Some(fm_id) = parse_fotmob_id_input(id_str) {
+                            let q = club_q.trim().to_lowercase();
+                            for c in &of_clubs {
+                                if c.name.to_lowercase().contains(&q) || q == c.index.to_string() {
+                                    manual_fotmob_ids.insert(c.index, fm_id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             let selected_clubs = if let Some(filter) = clubs {
-                let of = OptionFile::load(&save_path)?;
                 let queries: Vec<String> = filter
                     .split(',')
                     .map(|s| s.trim().to_lowercase())
                     .filter(|s| !s.is_empty())
                     .collect();
                 let mut ids = Vec::new();
-                for c in of.clubs() {
+                for c in &of_clubs {
                     let cname = c.name.to_lowercase();
                     if queries
                         .iter()
@@ -186,6 +215,7 @@ fn main() -> Result<()> {
                 cross_check_sources: !no_cross_check,
                 selected_clubs,
                 fallback_source,
+                manual_fotmob_ids,
                 max_clubs,
                 ..UpdateOptions::default()
             };

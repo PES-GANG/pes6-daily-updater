@@ -34,8 +34,8 @@ use crate::matcher::{PlayerIndex, match_clubs};
 use crate::paths::{cache_dir, catalog_cache_path, create_backup, save_report};
 
 /// Quickly check which PES 6 clubs match the locally cached FotMob catalog (no network I/O).
-/// Returns `club_index -> fotmob_name`.
-pub fn preview_fotmob_matches(clubs: &[pes6_save::Pes6Club]) -> HashMap<usize, String> {
+/// Returns `club_index -> (fotmob_id, fotmob_name)`.
+pub fn preview_fotmob_matches(clubs: &[pes6_save::Pes6Club]) -> HashMap<usize, (i64, String)> {
     let path = catalog_cache_path();
     let Ok(text) = std::fs::read_to_string(&path) else {
         return HashMap::new();
@@ -45,7 +45,7 @@ pub fn preview_fotmob_matches(clubs: &[pes6_save::Pes6Club]) -> HashMap<usize, S
     };
     match_clubs(clubs, &catalog)
         .into_iter()
-        .map(|m| (m.pes6_club.index, m.fotmob_name))
+        .map(|m| (m.pes6_club.index, (m.fotmob_id, m.fotmob_name)))
         .collect()
 }
 
@@ -264,7 +264,32 @@ pub async fn run_update(
         0,
         1,
     );
-    let all_matched = match_clubs(&clubs, &catalog);
+    let mut all_matched = match_clubs(&clubs, &catalog);
+
+    // Apply manual FotMob ID overrides (from options.manual_fotmob_ids or FotMob URLs in custom_club_urls)
+    let mut manual_ids = options.manual_fotmob_ids.clone();
+    for (&club_idx, url) in &options.custom_club_urls {
+        if let Some(id) = crate::paths::parse_fotmob_id_input(url) {
+            manual_ids.entry(club_idx).or_insert(id);
+        }
+    }
+    if !manual_ids.is_empty() {
+        all_matched.retain(|m| !manual_ids.contains_key(&m.pes6_club.index));
+        for (&club_idx, &fm_id) in &manual_ids {
+            if fm_id > 0 {
+                if let Some(club) = clubs.iter().find(|c| c.index == club_idx) {
+                    all_matched.push(crate::matcher::MatchedClub {
+                        pes6_club: club.clone(),
+                        fotmob_id: fm_id,
+                        fotmob_name: club.name.clone(),
+                        score: 100.0,
+                    });
+                }
+            }
+        }
+        all_matched.sort_by_key(|m| m.pes6_club.index);
+    }
+
     let all_matched_indices: HashSet<usize> =
         all_matched.iter().map(|m| m.pes6_club.index).collect();
 

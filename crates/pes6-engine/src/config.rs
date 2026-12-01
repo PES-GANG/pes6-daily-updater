@@ -25,6 +25,9 @@ pub struct UpdateOptions {
     pub selected_clubs: Option<Vec<usize>>,
     /// Fallback source to use when a club does not exist in FotMob.
     pub fallback_source: FallbackSource,
+    /// Optional per-club manual FotMob team IDs (`pes6_club_index -> fotmob_id`).
+    /// Overrides automatic matching and lets unmatched clubs fetch directly from FotMob.
+    pub manual_fotmob_ids: HashMap<usize, i64>,
     /// Optional per-club custom source URL (Wikipedia / Transfermarkt / BeSoccer / etc.).
     pub custom_club_urls: HashMap<usize, String>,
     /// Optional limit on number of clubs to process (None = all matched clubs).
@@ -47,6 +50,7 @@ impl Default for UpdateOptions {
             preview: false,
             selected_clubs: None,
             fallback_source: FallbackSource::Auto,
+            manual_fotmob_ids: HashMap::new(),
             custom_club_urls: HashMap::new(),
             max_clubs: None,
         }

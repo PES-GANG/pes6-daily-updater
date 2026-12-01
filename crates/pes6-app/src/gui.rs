@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use pes6_engine::{
     FallbackSource, ProgressEvent, RunReport, UpdateOptions, backups_dir, discover_option_files,
-    preview_fotmob_matches,
+    load_manual_fotmob_ids, parse_fotmob_id_input, preview_fotmob_matches, save_manual_fotmob_ids,
 };
 use pes6_save::{OptionFile, Pes6LeagueClub, Pes6LeagueGroup};
 
@@ -33,7 +33,7 @@ struct FileSummary {
     free_slots: usize,
     leagues: Vec<Pes6LeagueGroup>,
     all_clubs_editor: Vec<Pes6LeagueClub>,
-    fotmob_matches: HashMap<usize, String>,
+    fotmob_matches: HashMap<usize, (i64, String)>,
 }
 
 pub struct Pes6App {
@@ -44,7 +44,11 @@ pub struct Pes6App {
     club_view: ClubViewMode,
     only_unmatched_filter: bool,
     selected_club_ids: HashSet<usize>,
-    custom_urls: HashMap<usize, String>,
+    /// Per-club user input: accepts a numeric FotMob ID (`9825`), a FotMob URL,
+    /// or a fallback URL (Wikipedia / Transfermarkt / BeSoccer).
+    custom_inputs: HashMap<usize, String>,
+    /// Persisted manual FotMob IDs keyed by lowercase club name.
+    saved_manual_ids: HashMap<String, i64>,
     club_search: String,
     save_input: String,
     file_summary: Option<Result<FileSummary, String>>,
@@ -71,6 +75,7 @@ impl Pes6App {
                 .expect("tokio runtime"),
         );
 
+        let saved_manual_ids = load_manual_fotmob_ids();
         let mut app = Self {
             screen: Screen::Setup,
             options,
@@ -79,7 +84,8 @@ impl Pes6App {
             club_view: ClubViewMode::ByLeague,
             only_unmatched_filter: false,
             selected_club_ids: HashSet::new(),
-            custom_urls: HashMap::new(),
+            custom_inputs: HashMap::new(),
+            saved_manual_ids,
             club_search: String::new(),
             save_input,
             file_summary: None,
@@ -114,6 +120,14 @@ impl Pes6App {
                 let players = of.players();
                 let named_players = players.iter().filter(|p| !p.is_unused_slot()).count();
                 let free_slots = of.available_creation_slots();
+                // Pre-populate any saved manual FotMob IDs for clubs in this Option File
+                self.custom_inputs.clear();
+                for c in &raw_clubs {
+                    let key = c.name.trim().to_lowercase();
+                    if let Some(&fm_id) = self.saved_manual_ids.get(&key) {
+                        self.custom_inputs.insert(c.index, fm_id.to_string());
+                    }
+                }
                 // Pre-select all active clubs
                 self.selected_club_ids = leagues
                     .iter()
@@ -148,12 +162,21 @@ impl Pes6App {
             ids.sort_unstable();
             Some(ids)
         };
-        self.options.custom_club_urls = self
-            .custom_urls
-            .iter()
-            .filter(|(_, v)| !v.trim().is_empty())
-            .map(|(&k, v)| (k, v.trim().to_owned()))
-            .collect();
+        let mut manual_fotmob_ids = HashMap::new();
+        let mut custom_club_urls = HashMap::new();
+        for (&club_idx, raw) in &self.custom_inputs {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(fm_id) = parse_fotmob_id_input(trimmed) {
+                manual_fotmob_ids.insert(club_idx, fm_id);
+            } else {
+                custom_club_urls.insert(club_idx, trimmed.to_owned());
+            }
+        }
+        self.options.manual_fotmob_ids = manual_fotmob_ids;
+        self.options.custom_club_urls = custom_club_urls;
 
         let progress = Arc::new(Mutex::new(ProgressEvent {
             stage: "Iniciando".to_owned(),
@@ -430,13 +453,29 @@ impl eframe::App for Pes6App {
                                                         self.selected_club_ids.remove(&id);
                                                     }
                                                 }
-                                                if has_fm {
+                                                if let Some(manual_id) = self
+                                                    .custom_inputs
+                                                    .get(&id)
+                                                    .and_then(|s| parse_fotmob_id_input(s))
+                                                {
                                                     ui.label(
-                                                        egui::RichText::new("✓ FotMob")
-                                                            .small()
-                                                            .color(egui::Color32::from_rgb(
-                                                                100, 210, 120,
-                                                            )),
+                                                        egui::RichText::new(format!(
+                                                            "★ Manual #{manual_id}"
+                                                        ))
+                                                        .small()
+                                                        .color(egui::Color32::from_rgb(
+                                                            100, 195, 255,
+                                                        )),
+                                                    );
+                                                } else if let Some(&(fm_id, _)) = fm_map.get(&id) {
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "✓ FotMob #{fm_id}"
+                                                        ))
+                                                        .small()
+                                                        .color(egui::Color32::from_rgb(
+                                                            100, 210, 120,
+                                                        )),
                                                     );
                                                 } else if item.player_count > 0 {
                                                     ui.label(
@@ -446,15 +485,37 @@ impl eframe::App for Pes6App {
                                                                 240, 190, 80,
                                                             )),
                                                     );
+                                                }
+                                                if item.player_count > 0 {
                                                     let entry =
-                                                        self.custom_urls.entry(id).or_default();
-                                                    ui.add(
+                                                        self.custom_inputs.entry(id).or_default();
+                                                    let resp = ui.add(
                                                         egui::TextEdit::singleline(entry)
-                                                            .desired_width(180.0)
-                                                            .hint_text(
-                                                                "URL opcional (Wiki/TM)...",
-                                                            ),
+                                                            .desired_width(155.0)
+                                                            .hint_text("ID FotMob o URL..."),
                                                     );
+                                                    if resp.changed() {
+                                                        let key =
+                                                            item.club.name.trim().to_lowercase();
+                                                        if let Some(fm_id) =
+                                                            parse_fotmob_id_input(entry)
+                                                        {
+                                                            self.saved_manual_ids
+                                                                .insert(key, fm_id);
+                                                            save_manual_fotmob_ids(
+                                                                &self.saved_manual_ids,
+                                                            );
+                                                        } else if entry.trim().is_empty()
+                                                            && self
+                                                                .saved_manual_ids
+                                                                .remove(&key)
+                                                                .is_some()
+                                                        {
+                                                            save_manual_fotmob_ids(
+                                                                &self.saved_manual_ids,
+                                                            );
+                                                        }
+                                                    }
                                                 }
                                             });
                                         }
@@ -540,15 +601,31 @@ impl eframe::App for Pes6App {
                                                                 self.selected_club_ids.remove(&id);
                                                             }
                                                         }
-                                                        if has_fm {
+                                                        if let Some(manual_id) = self
+                                                            .custom_inputs
+                                                            .get(&id)
+                                                            .and_then(|s| parse_fotmob_id_input(s))
+                                                        {
                                                             ui.label(
-                                                                egui::RichText::new("✓ FotMob")
-                                                                    .small()
-                                                                    .color(
-                                                                        egui::Color32::from_rgb(
-                                                                            100, 210, 120,
-                                                                        ),
-                                                                    ),
+                                                                egui::RichText::new(format!(
+                                                                    "★ Manual #{manual_id}"
+                                                                ))
+                                                                .small()
+                                                                .color(egui::Color32::from_rgb(
+                                                                    100, 195, 255,
+                                                                )),
+                                                            );
+                                                        } else if let Some(&(fm_id, _)) =
+                                                            fm_map.get(&id)
+                                                        {
+                                                            ui.label(
+                                                                egui::RichText::new(format!(
+                                                                    "✓ FotMob #{fm_id}"
+                                                                ))
+                                                                .small()
+                                                                .color(egui::Color32::from_rgb(
+                                                                    100, 210, 120,
+                                                                )),
                                                             );
                                                         } else {
                                                             ui.label(
@@ -560,17 +637,40 @@ impl eframe::App for Pes6App {
                                                                         ),
                                                                     ),
                                                             );
-                                                            let entry = self
-                                                                .custom_urls
-                                                                .entry(id)
-                                                                .or_default();
-                                                            ui.add(
-                                                                egui::TextEdit::singleline(entry)
-                                                                    .desired_width(185.0)
-                                                                    .hint_text(
-                                                                        "URL opcional (Wiki/TM)...",
-                                                                    ),
-                                                            );
+                                                        }
+                                                        let entry = self
+                                                            .custom_inputs
+                                                            .entry(id)
+                                                            .or_default();
+                                                        let resp = ui.add(
+                                                            egui::TextEdit::singleline(entry)
+                                                                .desired_width(155.0)
+                                                                .hint_text("ID FotMob o URL..."),
+                                                        );
+                                                        if resp.changed() {
+                                                            let key = item
+                                                                .club
+                                                                .name
+                                                                .trim()
+                                                                .to_lowercase();
+                                                            if let Some(fm_id) =
+                                                                parse_fotmob_id_input(entry)
+                                                            {
+                                                                self.saved_manual_ids
+                                                                    .insert(key, fm_id);
+                                                                save_manual_fotmob_ids(
+                                                                    &self.saved_manual_ids,
+                                                                );
+                                                            } else if entry.trim().is_empty()
+                                                                && self
+                                                                    .saved_manual_ids
+                                                                    .remove(&key)
+                                                                    .is_some()
+                                                            {
+                                                                save_manual_fotmob_ids(
+                                                                    &self.saved_manual_ids,
+                                                                );
+                                                            }
                                                         }
                                                     });
                                                 }
