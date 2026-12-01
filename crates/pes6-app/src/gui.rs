@@ -41,6 +41,7 @@ struct FileSummary {
     all_clubs_editor: Vec<Pes6LeagueClub>,
     fotmob_matches: HashMap<usize, FotmobMatchPreview>,
     club_emblems: HashMap<usize, (usize, usize, Vec<u8>)>,
+    kitserver_logos: HashMap<usize, PathBuf>,
 }
 
 pub struct Pes6App {
@@ -163,6 +164,7 @@ impl Pes6App {
                         club_emblems.insert(c.index, rgba);
                     }
                 }
+                let kitserver_logos = discover_kitserver_team_logos(&path);
                 self.emblem_textures.clear();
                 // Start with no clubs checked so the user picks specific teams deliberately
                 self.selected_club_ids.clear();
@@ -174,6 +176,7 @@ impl Pes6App {
                     all_clubs_editor,
                     fotmob_matches,
                     club_emblems,
+                    kitserver_logos,
                 }));
             }
             Err(e) => {
@@ -284,10 +287,33 @@ impl Pes6App {
         ctx: &egui::Context,
         club_idx: usize,
         club_emblems: &HashMap<usize, (usize, usize, Vec<u8>)>,
+        kitserver_logos: &HashMap<usize, PathBuf>,
     ) -> Option<egui::TextureId> {
         if let Some(tex) = self.emblem_textures.get(&club_idx) {
             return Some(tex.id());
         }
+        // 1. Prefer high-res PNG from Kitserver GDB\Teams Logo if present
+        if let Some(path) = kitserver_logos.get(&club_idx) {
+            if let Ok(bytes) = std::fs::read(path) {
+                if let Ok(dyn_img) = image::load_from_memory(&bytes) {
+                    let rgba = dyn_img.to_rgba8();
+                    let (w, h) = rgba.dimensions();
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        &rgba.into_raw(),
+                    );
+                    let tex = ctx.load_texture(
+                        format!("pes6_ks_logo_{club_idx}"),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    let tid = tex.id();
+                    self.emblem_textures.insert(club_idx, tex);
+                    return Some(tid);
+                }
+            }
+        }
+        // 2. Otherwise use embedded 64x64 Option File emblem if assigned
         let (w, h, rgba) = club_emblems.get(&club_idx)?;
         let img = egui::ColorImage::from_rgba_unmultiplied([*w, *h], rgba);
         let tex = ctx.load_texture(
@@ -371,6 +397,7 @@ impl Pes6App {
         player_count: usize,
         fm_map: &HashMap<usize, FotmobMatchPreview>,
         club_emblems: &HashMap<usize, (usize, usize, Vec<u8>)>,
+        kitserver_logos: &HashMap<usize, PathBuf>,
         input_width: f32,
         hint_text: &str,
     ) -> Option<usize> {
@@ -391,7 +418,7 @@ impl Pes6App {
             );
             if link.hovered() {
                 let ctx = ui.ctx().clone();
-                let pes6_tex = self.ensure_pes6_emblem(&ctx, id, club_emblems);
+                let pes6_tex = self.ensure_pes6_emblem(&ctx, id, club_emblems, kitserver_logos);
                 let fm_tex = self.ensure_fotmob_logo(&ctx, m_id);
                 let fm_loading = self.fotmob_logo_requested.contains(&m_id)
                     && self
@@ -409,7 +436,6 @@ impl Pes6App {
                         &format!("FotMob #{m_id}"),
                         fm_tex,
                         fm_loading,
-                        &url,
                     );
                 });
             }
@@ -439,7 +465,7 @@ impl Pes6App {
                 (
                     format!("⚠ FotMob #{fm_id}"),
                     egui::Color32::from_rgb(245, 195, 70),
-                    format!("⚠ Revisar manualmente ({})", m.reason),
+                    format!("⚠ Revisar ({})", m.reason),
                 )
             } else {
                 (
@@ -451,7 +477,7 @@ impl Pes6App {
             let link = ui.link(egui::RichText::new(badge_text).small().color(badge_color));
             if link.hovered() {
                 let ctx = ui.ctx().clone();
-                let pes6_tex = self.ensure_pes6_emblem(&ctx, id, club_emblems);
+                let pes6_tex = self.ensure_pes6_emblem(&ctx, id, club_emblems, kitserver_logos);
                 let fm_tex = self.ensure_fotmob_logo(&ctx, fm_id);
                 let fm_loading = self.fotmob_logo_requested.contains(&fm_id)
                     && self
@@ -470,7 +496,6 @@ impl Pes6App {
                         &fm_name,
                         fm_tex,
                         fm_loading,
-                        &url,
                     );
                 });
             }
@@ -544,94 +569,167 @@ fn draw_club_comparison_tooltip(
     fotmob_name: &str,
     fotmob_tex: Option<egui::TextureId>,
     fotmob_loading: bool,
-    url: &str,
 ) {
-    ui.set_min_width(250.0);
-    ui.label(egui::RichText::new(header).strong().color(header_color));
+    ui.set_max_width(240.0);
+    ui.label(egui::RichText::new(header).small().strong().color(header_color));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        // Left: In-game PES 6 emblem (or real OF colors + TLA shield)
-        ui.vertical_centered(|ui| {
-            ui.set_min_width(115.0);
-            ui.label(egui::RichText::new("En PES 6").small().weak());
-            if let Some(tid) = pes6_tex {
-                ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                    tid,
-                    egui::vec2(58.0, 58.0),
-                )));
-            } else {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(58.0, 58.0), egui::Sense::hover());
-                let p = ui.painter();
-                let c1 = egui::Color32::from_rgb(club.color1[0], club.color1[1], club.color1[2]);
-                let c2 = egui::Color32::from_rgb(club.color2[0], club.color2[1], club.color2[2]);
-                let left_half = egui::Rect::from_min_max(
-                    rect.min,
-                    egui::pos2(rect.center().x, rect.max.y),
-                );
-                let right_half = egui::Rect::from_min_max(
-                    egui::pos2(rect.center().x, rect.min.y),
-                    rect.max,
-                );
-                p.rect_filled(left_half, 4.0, c1);
-                p.rect_filled(right_half, 4.0, c2);
-                p.rect_stroke(
-                    rect,
-                    4.0,
-                    egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(220, 220, 225)),
-                    egui::StrokeKind::Inside,
-                );
-                p.text(
-                    egui::pos2(rect.center().x + 1.0, rect.center().y + 1.0),
-                    egui::Align2::CENTER_CENTER,
-                    &club.tla,
-                    egui::FontId::proportional(14.0),
-                    egui::Color32::BLACK,
-                );
-                p.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    &club.tla,
-                    egui::FontId::proportional(14.0),
-                    egui::Color32::WHITE,
-                );
-            }
-            ui.label(egui::RichText::new(&club.name).small().strong());
-            if pes6_tex.is_none() {
-                ui.label(egui::RichText::new("(colores del juego)").small().weak());
-            }
+        // Left: In-game PES 6 logo (Kitserver PNG or OF emblem or real OF colors)
+        ui.allocate_ui(egui::vec2(108.0, 96.0), |ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new("En PES 6").small().weak());
+                if let Some(tid) = pes6_tex {
+                    ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                        tid,
+                        egui::vec2(52.0, 52.0),
+                    )));
+                } else {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    let c1 = egui::Color32::from_rgb(club.color1[0], club.color1[1], club.color1[2]);
+                    let c2 = egui::Color32::from_rgb(club.color2[0], club.color2[1], club.color2[2]);
+                    let left_half = egui::Rect::from_min_max(
+                        rect.min,
+                        egui::pos2(rect.center().x, rect.max.y),
+                    );
+                    let right_half = egui::Rect::from_min_max(
+                        egui::pos2(rect.center().x, rect.min.y),
+                        rect.max,
+                    );
+                    p.rect_filled(left_half, 4.0, c1);
+                    p.rect_filled(right_half, 4.0, c2);
+                    p.rect_stroke(
+                        rect,
+                        4.0,
+                        egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(220, 220, 225)),
+                        egui::StrokeKind::Inside,
+                    );
+                    p.text(
+                        egui::pos2(rect.center().x + 1.0, rect.center().y + 1.0),
+                        egui::Align2::CENTER_CENTER,
+                        &club.tla,
+                        egui::FontId::proportional(13.0),
+                        egui::Color32::BLACK,
+                    );
+                    p.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        &club.tla,
+                        egui::FontId::proportional(13.0),
+                        egui::Color32::WHITE,
+                    );
+                }
+                ui.label(egui::RichText::new(&club.name).small().strong());
+            });
         });
 
         ui.separator();
 
         // Right: FotMob official PNG logo
-        ui.vertical_centered(|ui| {
-            ui.set_min_width(115.0);
-            ui.label(egui::RichText::new("En FotMob").small().weak());
-            if let Some(tid) = fotmob_tex {
-                ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                    tid,
-                    egui::vec2(58.0, 58.0),
-                )));
-            } else {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(58.0, 58.0), egui::Sense::hover());
-                let msg = if fotmob_loading { "..." } else { "N/A" };
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    msg,
-                    egui::FontId::proportional(12.0),
-                    egui::Color32::GRAY,
-                );
-            }
-            ui.label(egui::RichText::new(fotmob_name).small().strong());
+        ui.allocate_ui(egui::vec2(108.0, 96.0), |ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new("En FotMob").small().weak());
+                if let Some(tid) = fotmob_tex {
+                    ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                        tid,
+                        egui::vec2(52.0, 52.0),
+                    )));
+                } else {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
+                    let msg = if fotmob_loading { "..." } else { "N/A" };
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        msg,
+                        egui::FontId::proportional(12.0),
+                        egui::Color32::GRAY,
+                    );
+                }
+                ui.label(egui::RichText::new(fotmob_name).small().strong());
+            });
         });
     });
-    ui.add_space(4.0);
-    ui.label(
-        egui::RichText::new(format!("Click para abrir: {url}"))
-            .small()
-            .weak(),
-    );
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new("Click para abrir en FotMob").small().weak());
+}
+
+/// Discover Kitserver `GDB\Teams Logo\map.txt` PNG team logos on disk (matching the active patch).
+fn discover_kitserver_team_logos(save_path: &std::path::Path) -> HashMap<usize, PathBuf> {
+    let save_lower = save_path.to_string_lossy().to_lowercase();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    // Check ancestor directories of the save file
+    for anc in save_path.ancestors().take(5) {
+        let p = anc.join("kitserver").join("GDB").join("Teams Logo");
+        if p.join("map.txt").is_file() {
+            candidates.push(p);
+        }
+    }
+
+    // Check common PES 6 / patch roots on C:, D:, E:
+    let roots = [
+        PathBuf::from(r"C:\"),
+        PathBuf::from(r"D:\"),
+        PathBuf::from(r"E:\"),
+        PathBuf::from(r"C:\Program Files (x86)\KONAMI"),
+        PathBuf::from(r"C:\Program Files\KONAMI"),
+        PathBuf::from(r"D:\Games"),
+    ];
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let p = dir.join("kitserver").join("GDB").join("Teams Logo");
+            if p.join("map.txt").is_file() {
+                candidates.push(p);
+            }
+        }
+    }
+
+    // Prefer a candidate whose folder name matches a token in the save path (e.g. "pech")
+    candidates.sort_by_key(|p| {
+        let pl = p.to_string_lossy().to_lowercase();
+        let matches_pech = save_lower.contains("pech") && pl.contains("pech");
+        let matches_den = save_lower.contains("den") && pl.contains("den");
+        if matches_pech || matches_den { 0 } else { 1 }
+    });
+
+    let Some(logos_dir) = candidates.into_iter().next() else {
+        return HashMap::new();
+    };
+    let Ok(text) = std::fs::read_to_string(logos_dir.join("map.txt")) else {
+        return HashMap::new();
+    };
+    let textures_dir = logos_dir.join("textures");
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some((id_part, path_part)) = line.split_once(',') else {
+            continue;
+        };
+        let Ok(team_id) = id_part.trim().parse::<usize>() else {
+            continue;
+        };
+        if team_id < 64 {
+            continue;
+        }
+        let rel = path_part.trim().trim_matches('"');
+        if rel.is_empty() {
+            continue;
+        }
+        let full = textures_dir.join(rel);
+        if full.is_file() {
+            map.insert(team_id - 64, full);
+        }
+    }
+    map
 }
 
 impl eframe::App for Pes6App {
@@ -840,6 +938,7 @@ impl eframe::App for Pes6App {
                             let editor_list = sum.all_clubs_editor.clone();
                             let fm_map = sum.fotmob_matches.clone();
                             let club_emblems = sum.club_emblems.clone();
+                            let kitserver_logos = sum.kitserver_logos.clone();
 
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
@@ -922,6 +1021,7 @@ impl eframe::App for Pes6App {
                                                     item.player_count,
                                                     &fm_map,
                                                     &club_emblems,
+                                                    &kitserver_logos,
                                                     135.0,
                                                     "ID FotMob o link...",
                                                 ) {
@@ -1053,6 +1153,7 @@ impl eframe::App for Pes6App {
                                                                 item.player_count,
                                                                 &fm_map,
                                                                 &club_emblems,
+                                                                &kitserver_logos,
                                                                 145.0,
                                                                 "ID FotMob o URL...",
                                                             )
