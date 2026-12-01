@@ -668,17 +668,113 @@ pub(crate) fn latest_team_match_page(
 
     let mut candidates = Vec::new();
     visit(data, team_id, &mut candidates);
-    let mut best: Option<Candidate> = None;
-    for candidate in candidates {
-        let better = best.as_ref().is_none_or(|current| {
-            (candidate.played_at, candidate.match_id, &candidate.url)
-                > (current.played_at, current.match_id, &current.url)
-        });
-        if better {
-            best = Some(candidate);
+    candidates.sort_by(|a, b| {
+        (b.played_at, b.match_id, &b.url).cmp(&(a.played_at, a.match_id, &a.url))
+    });
+    candidates.dedup_by(|a, b| a.match_id == b.match_id);
+    candidates.into_iter().next().map(|c| (c.url, c.label))
+}
+
+/// Up to `limit` most recent finished match pages for a team (`teamForm` rows),
+/// ordered from newest to oldest, deduplicated by match ID.
+pub(crate) fn recent_team_match_pages(
+    data: &Value,
+    team_id: i64,
+    limit: usize,
+) -> Vec<(String, Option<String>)> {
+    struct Candidate {
+        played_at: DateTime<Utc>,
+        match_id: i64,
+        url: String,
+        label: Option<String>,
+    }
+    fn visit(value: &Value, team_id: i64, out: &mut Vec<Candidate>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(rows) = map
+                    .get("teamForm")
+                    .and_then(|forms| forms.get(team_id.to_string()))
+                    .and_then(Value::as_array)
+                {
+                    for row in rows {
+                        let Some(tooltip) = row.get("tooltipText").filter(|t| t.is_object()) else {
+                            continue;
+                        };
+                        let home = optional_positive_int(tooltip.get("homeTeamId"));
+                        let away = optional_positive_int(tooltip.get("awayTeamId"));
+                        if home != Some(team_id) && away != Some(team_id) {
+                            continue;
+                        }
+                        if !matches!(
+                            str_or_empty(row.get("resultString")).to_uppercase().as_str(),
+                            "W" | "D" | "L"
+                        ) {
+                            continue;
+                        }
+                        let Some(played_at) =
+                            parse_iso_datetime(&str_or_empty(tooltip.get("utcTime")))
+                        else {
+                            continue;
+                        };
+                        let link = trimmed(row.get("linkToMatch"));
+                        if link.is_empty() {
+                            continue;
+                        }
+                        let parts = split_url(&link);
+                        let foreign_host = !parts.netloc.is_empty()
+                            && !matches!(
+                                netloc_hostname(parts.netloc).as_str(),
+                                "fotmob.com" | "www.fotmob.com"
+                            );
+                        if foreign_host
+                            || !parts.path.starts_with("/matches/")
+                            || parts.fragment.is_empty()
+                            || !parts.fragment.bytes().all(|b| b.is_ascii_digit())
+                        {
+                            continue;
+                        }
+                        let Ok(match_id) = parts.fragment.parse::<i64>() else {
+                            continue;
+                        };
+                        let label = if home == Some(team_id) {
+                            tooltip.get("homeTeam")
+                        } else {
+                            tooltip.get("awayTeam")
+                        };
+                        out.push(Candidate {
+                            played_at,
+                            match_id,
+                            url: format!("https://www.fotmob.com{}", parts.path),
+                            label: label
+                                .filter(|l| is_truthy(l))
+                                .map(|l| display_str(l).trim().to_owned()),
+                        });
+                    }
+                }
+                for nested in map.values() {
+                    visit(nested, team_id, out);
+                }
+            }
+            Value::Array(items) => {
+                for nested in items {
+                    visit(nested, team_id, out);
+                }
+            }
+            _ => {}
         }
     }
-    best.map(|c| (c.url, c.label))
+
+    let mut candidates = Vec::new();
+    visit(data, team_id, &mut candidates);
+    candidates.sort_by(|a, b| {
+        (b.played_at, b.match_id, &b.url).cmp(&(a.played_at, a.match_id, &a.url))
+    });
+    candidates.dedup_by(|a, b| a.match_id == b.match_id);
+    candidates
+        .into_iter()
+        .take(limit)
+        .map(|c| (c.url, c.label))
+        .collect()
 }
 
 /// Visible text of a rendered page (script/style/noscript removed), pieces

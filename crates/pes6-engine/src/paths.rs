@@ -32,6 +32,42 @@ pub fn manual_ids_path() -> PathBuf {
     app_data_dir().join("manual_fotmob_ids.json")
 }
 
+pub fn settings_path() -> PathBuf {
+    app_data_dir().join("settings.json")
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct AppSettings {
+    #[serde(default)]
+    pub api_football_key: String,
+    #[serde(default = "default_true")]
+    pub enable_espn: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub fn load_settings() -> AppSettings {
+    std::fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(AppSettings {
+            api_football_key: String::new(),
+            enable_espn: true,
+        })
+}
+
+pub fn save_settings(settings: &AppSettings) {
+    let path = settings_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(settings) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
 /// Load persisted manual FotMob IDs (`folded_club_name -> fotmob_id`).
 pub fn load_manual_fotmob_ids() -> std::collections::HashMap<String, i64> {
     let path = manual_ids_path();

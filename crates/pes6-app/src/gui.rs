@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use pes6_engine::{
-    ProgressEvent, RunReport, UpdateOptions, backups_dir, discover_option_files,
-    load_manual_fotmob_ids, parse_fotmob_id_input, preview_fotmob_matches, save_manual_fotmob_ids,
+    AppSettings, ProgressEvent, RunReport, UpdateOptions, backups_dir, discover_option_files,
+    load_manual_fotmob_ids, load_settings, parse_fotmob_id_input, preview_fotmob_matches,
+    save_manual_fotmob_ids, save_settings,
 };
 use pes6_save::{OptionFile, Pes6LeagueClub, Pes6LeagueGroup};
 
@@ -49,6 +50,7 @@ pub struct Pes6App {
     custom_inputs: HashMap<usize, String>,
     /// Persisted manual FotMob IDs keyed by lowercase club name.
     saved_manual_ids: HashMap<String, i64>,
+    settings: AppSettings,
     club_search: String,
     save_input: String,
     file_summary: Option<Result<FileSummary, String>>,
@@ -76,6 +78,7 @@ impl Pes6App {
         );
 
         let saved_manual_ids = load_manual_fotmob_ids();
+        let settings = load_settings();
         let mut app = Self {
             screen: Screen::Setup,
             options,
@@ -86,6 +89,7 @@ impl Pes6App {
             selected_club_ids: HashSet::new(),
             custom_inputs: HashMap::new(),
             saved_manual_ids,
+            settings,
             club_search: String::new(),
             save_input,
             file_summary: None,
@@ -169,6 +173,8 @@ impl Pes6App {
             }
         }
         self.options.manual_fotmob_ids = manual_fotmob_ids;
+        self.options.api_football_key = self.settings.api_football_key.trim().to_owned();
+        self.options.enable_espn = self.settings.enable_espn;
 
         let progress = Arc::new(Mutex::new(ProgressEvent {
             stage: "Iniciando".to_owned(),
@@ -322,6 +328,43 @@ impl eframe::App for Pes6App {
                             );
                         });
                     }
+
+                    // Ranked data sources (#1 FotMob -> #2 API-Football -> #3 ESPN)
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new("Fuentes de datos: #1 FotMob → #2 API-Football → #3 ESPN")
+                        .id_salt("ranked_sources_panel")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("1. FotMob (Principal — plantillas, stats, formación modal 3-5 partidos, capitán)")
+                                    .small()
+                                    .color(egui::Color32::from_rgb(100, 210, 120)),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("2. API-Football Key (respaldo oficial, caché 24h):")
+                                        .small(),
+                                );
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.settings.api_football_key)
+                                        .password(true)
+                                        .desired_width(220.0)
+                                        .hint_text("Pega tu x-apisports-key (opcional)..."),
+                                );
+                                if resp.changed() {
+                                    save_settings(&self.settings);
+                                }
+                            });
+                            if ui
+                                .checkbox(
+                                    &mut self.settings.enable_espn,
+                                    "3. ESPN (respaldo sin clave — chi.1, Sudamérica y Europa, caché 12h)",
+                                )
+                                .changed()
+                            {
+                                save_settings(&self.settings);
+                            }
+                        });
 
                     // Club selector (By League or Exact Editor Order [000..139])
                     ui.add_space(6.0);

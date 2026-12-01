@@ -22,6 +22,7 @@ use pes6_save::{
 use crate::config::{ProgressEvent, RunReport, UpdateOptions};
 use crate::matcher::{PlayerIndex, match_clubs};
 use crate::paths::{cache_dir, catalog_cache_path, create_backup, save_report};
+use crate::providers::{fetch_apifootball_club, fetch_espn_club, load_espn_catalog};
 
 /// Quickly check which PES 6 clubs match the locally cached FotMob catalog (no network I/O).
 /// Returns `club_index -> (fotmob_id, fotmob_name)`.
@@ -274,6 +275,9 @@ pub async fn run_update(
         all_matched.sort_by_key(|m| m.pes6_club.index);
     }
 
+    let all_matched_indices: HashSet<usize> =
+        all_matched.iter().map(|m| m.pes6_club.index).collect();
+
     let mut matched = all_matched;
     if let Some(ref allowed) = options.selected_clubs {
         let allowed_set: HashSet<usize> = allowed.iter().copied().collect();
@@ -283,51 +287,137 @@ pub async fn run_update(
         matched.truncate(limit);
     }
 
-    report.matched_clubs = matched.len();
-    if matched.is_empty() {
-        report.warnings.push(
-            "Ningún club seleccionado tiene match o ID manual de FotMob.".to_owned(),
-        );
-        return Ok(report);
+    // Clubs not matched in FotMob (for #2 API-Football and #3 ESPN ranked fallbacks)
+    let has_fallback = !options.api_football_key.trim().is_empty() || options.enable_espn;
+    let mut unmatched_clubs: Vec<&pes6_save::Pes6Club> = if has_fallback {
+        clubs
+            .iter()
+            .filter(|c| {
+                let active = !c.name.trim().is_empty()
+                    && !c.name.starts_with("Edited ")
+                    && !c.name.starts_with("Team ");
+                if !active || all_matched_indices.contains(&c.index) {
+                    return false;
+                }
+                match &options.selected_clubs {
+                    Some(allowed) => allowed.contains(&c.index),
+                    None => true,
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if let Some(limit) = options.max_clubs {
+        unmatched_clubs.truncate(limit.saturating_sub(matched.len()));
     }
 
-    let club_by_fotmob: HashMap<i64, (usize, String)> = matched
+    report.matched_clubs = matched.len();
+
+    let mut club_by_fotmob: HashMap<i64, (usize, String)> = matched
         .iter()
         .map(|m| (m.fotmob_id, (m.pes6_club.index, m.pes6_club.name.clone())))
         .collect();
     let fotmob_ids: Vec<i64> = matched.iter().map(|m| m.fotmob_id).collect();
 
-    // 4. Fetch live FotMob payloads (squads, transfers, ratings, formations, captains)
-    let scraper = FotmobScraper::new(
-        http.clone(),
-        FotmobOptions {
-            cache_dir: Some(cache_dir().join("fotmob_teams")),
-            cache_ttl: Duration::hours(12),
-            club_concurrency: 12,
-            club_cooldown: StdDuration::from_millis(40),
-            ..FotmobOptions::default()
-        },
-    );
+    // 4. #1 Primary source: FotMob (12x parallel SSR + 12h cache)
+    let mut scrape = if !fotmob_ids.is_empty() {
+        let scraper = FotmobScraper::new(
+            http.clone(),
+            FotmobOptions {
+                cache_dir: Some(cache_dir().join("fotmob_teams")),
+                cache_ttl: Duration::hours(12),
+                club_concurrency: 12,
+                club_cooldown: StdDuration::from_millis(40),
+                ..FotmobOptions::default()
+            },
+        );
 
-    let req = ClubsRequest {
-        since: None,
-        window: Window::default(),
-        skip_match_formations: !options.formations,
+        let req = ClubsRequest {
+            since: None,
+            window: Window::default(),
+            skip_match_formations: !options.formations,
+        };
+
+        let cb_clone = progress.clone();
+        let on_club = move |msg: &str, idx: usize, total: usize| {
+            emit(&cb_clone, "FotMob (#1)", msg.to_owned(), idx, total);
+        };
+
+        scraper
+            .fetch_clubs(&fotmob_ids, &req, Utc::now(), Some(&on_club))
+            .await
+            .context("Failed to fetch live club data from FotMob")?
+    } else {
+        fl_sources::model::ScrapeResult::default()
     };
 
-    let cb_clone = progress.clone();
-    let on_club = move |msg: &str, idx: usize, total: usize| {
-        emit(&cb_clone, "Fetching live data", msg.to_owned(), idx, total);
-    };
+    // 4b. Ranked fallbacks for unmatched clubs: #2 API-Football (cached 24h) -> #3 ESPN (cached 12h)
+    if !unmatched_clubs.is_empty() {
+        let espn_catalog = if options.enable_espn {
+            emit(
+                &progress,
+                "ESPN (#3)",
+                "Cargando catálogo ESPN (chi.1, Sudamérica y Europa)...",
+                0,
+                1,
+            );
+            load_espn_catalog(&http).await
+        } else {
+            Vec::new()
+        };
 
-    let scrape = scraper
-        .fetch_clubs(&fotmob_ids, &req, Utc::now(), Some(&on_club))
-        .await
-        .context("Failed to fetch live club data from FotMob")?;
+        let total_unm = unmatched_clubs.len();
+        let mut fallback_hits = 0usize;
+        for (idx, club) in unmatched_clubs.iter().enumerate() {
+            emit(
+                &progress,
+                "Respaldo (#2 API-Football / #3 ESPN)",
+                format!("Buscando {} ({}/{total_unm})...", club.name, idx + 1),
+                idx + 1,
+                total_unm,
+            );
+            // #2 API-Football (official key, 24h cache, 3-match modal formation)
+            let mut found = if !options.api_football_key.trim().is_empty() {
+                fetch_apifootball_club(
+                    &http,
+                    &options.api_football_key,
+                    &club.name,
+                    club.index,
+                    options.formations,
+                )
+                .await
+            } else {
+                None
+            };
+            // #3 ESPN (keyless, 12h cache)
+            if found.is_none() && options.enable_espn && !espn_catalog.is_empty() {
+                found = fetch_espn_club(&http, &espn_catalog, &club.name, club.index).await;
+            }
+            if let Some((snap, label)) = found {
+                club_by_fotmob.insert(snap.team_id_fotmob, (club.index, club.name.clone()));
+                report.sources_summary.push(format!(
+                    "{label}: {} ({} jugadores)",
+                    club.name,
+                    snap.members.len()
+                ));
+                scrape.squad_snapshots.push(snap);
+                fallback_hits += 1;
+            }
+        }
+        report.matched_clubs += fallback_hits;
+    }
+
+    if scrape.squad_snapshots.is_empty() {
+        report.warnings.push(
+            "Ningún club seleccionado obtuvo datos desde FotMob, API-Football o ESPN.".to_owned(),
+        );
+        return Ok(report);
+    }
 
     report.scraped_clubs = scrape.squad_snapshots.len();
     report.sources_summary.push(format!(
-        "FotMob: {} squads, {} transfers, {} captains",
+        "FotMob (#1): {} squads, {} transfers, {} captains",
         scrape.squad_snapshots.len(),
         scrape.transfers.len(),
         scrape.captain_updates.len()

@@ -4,10 +4,11 @@ pub mod config;
 pub mod matcher;
 pub mod paths;
 pub mod pipeline;
+pub mod providers;
 
 pub use config::{ProgressEvent, RunReport, UpdateOptions};
 pub use paths::{
-    app_data_dir, backups_dir, discover_option_files, load_manual_fotmob_ids,
-    parse_fotmob_id_input, reports_dir, save_manual_fotmob_ids,
+    AppSettings, app_data_dir, backups_dir, discover_option_files, load_manual_fotmob_ids,
+    load_settings, parse_fotmob_id_input, reports_dir, save_manual_fotmob_ids, save_settings,
 };
 pub use pipeline::{ProgressCallback, preview_fotmob_matches, run_update};

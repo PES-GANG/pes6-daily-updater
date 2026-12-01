@@ -22,6 +22,10 @@ pub struct UpdateOptions {
     pub selected_clubs: Option<Vec<usize>>,
     /// Optional per-club manual FotMob team IDs (`pes6_club_index -> fotmob_id`).
     pub manual_fotmob_ids: HashMap<usize, i64>,
+    /// Optional official API-Football key (`v3.football.api-sports.io`) used as #2 fallback (24h cache).
+    pub api_football_key: String,
+    /// Enable ESPN keyless API (`site.api.espn.com`) as #3 fallback (12h cache).
+    pub enable_espn: bool,
     /// Optional limit on number of clubs to process (None = all matched clubs).
     pub max_clubs: Option<usize>,
 }
@@ -41,6 +45,8 @@ impl Default for UpdateOptions {
             preview: false,
             selected_clubs: None,
             manual_fotmob_ids: HashMap::new(),
+            api_football_key: String::new(),
+            enable_espn: true,
             max_clubs: None,
         }
     }

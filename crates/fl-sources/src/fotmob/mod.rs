@@ -28,8 +28,8 @@ use self::cache::{CachedFormation, TEAM_CACHE_TTL, TeamPayloadCache};
 pub use self::parse::window_disposition;
 use self::parse::{
     Disposition, extract_captain, extract_shirt_number_updates, extract_squad_snapshot,
-    extract_transfers_from_team_data, formation_from_match_page, latest_team_match_page,
-    parse_fotmob_item, payload_team_name, team_api_url,
+    extract_transfers_from_team_data, formation_from_match_page, parse_fotmob_item,
+    payload_team_name, recent_team_match_pages,
 };
 use crate::dates::{DateError, DateRange, SinceDate, Window, resolve_date_range};
 use crate::http::{HttpClient, HttpError, Request, Response, RetryPolicy};
@@ -371,8 +371,8 @@ impl FotmobScraper {
         Ok(cache.update(team_id, team_obj, &response, now))
     }
 
-    /// Read a team's shape from its latest finished match page (optional;
-    /// every failure but cancellation just means "no formation").
+    /// Read a team's modal formation across its last 3 to 5 finished match pages
+    /// (so a single cup rotation does not overwrite the club's real tactical shape).
     pub(crate) async fn fetch_latest_team_formation(
         &self,
         data: &Value,
@@ -380,12 +380,17 @@ impl FotmobScraper {
         team_name: &str,
         cache: &TeamPayloadCache,
     ) -> Result<Option<(String, String)>, FotmobError> {
-        let Some((page_url, match_team_name)) = latest_team_match_page(data, team_id) else {
+        let pages = recent_team_match_pages(data, team_id, 5);
+        if pages.is_empty() {
             return Ok(None);
-        };
+        }
         let details = data.get("details");
         let mut names: Vec<String> = vec![team_name.to_owned()];
-        names.extend(match_team_name);
+        for (_, match_team_name) in &pages {
+            if let Some(n) = match_team_name {
+                names.push(n.clone());
+            }
+        }
         for key in ["name", "shortName"] {
             names.push(crate::lenient::str_or_empty(
                 details.and_then(|d| d.get(key)),
@@ -397,35 +402,50 @@ impl FotmobScraper {
                 visible_names.push(name);
             }
         }
-        match cache.formation(team_id, &page_url, &visible_names) {
-            CachedFormation::Known(Some(formation)) => return Ok(Some((formation, page_url))),
-            CachedFormation::Known(None) => return Ok(None),
-            CachedFormation::Missing => {}
-        }
-        let request = Request::get(page_url.as_str())
-            .headers(DEFAULT_HEADERS)
-            .headers(PAGE_HEADERS);
-        let html = match self.http.execute(&request, &self.options.retry).await {
-            Ok(response) if response.status == 200 => response.text(),
-            Ok(response) => {
-                tracing::debug!(
-                    "Skipping optional FotMob formation page {page_url}: HTTP {}",
-                    response.status
-                );
-                return Ok(None);
+
+        // Check up to 3 most recent finished matches (cached per match page URL) and pick the modal formation
+        let mut observed: Vec<(String, String)> = Vec::new();
+        for (page_url, _) in pages.into_iter().take(3) {
+            match cache.formation(team_id, &page_url, &visible_names) {
+                CachedFormation::Known(Some(f)) => {
+                    observed.push((f, page_url));
+                    continue;
+                }
+                CachedFormation::Known(None) => continue,
+                CachedFormation::Missing => {}
             }
-            Err(HttpError::Cancelled) => return Err(FotmobError::Cancelled),
-            Err(error) => {
-                tracing::debug!("Skipping optional FotMob formation page {page_url}: {error}");
-                return Ok(None);
+            let request = Request::get(page_url.as_str())
+                .headers(DEFAULT_HEADERS)
+                .headers(PAGE_HEADERS);
+            let html = match self.http.execute(&request, &self.options.retry).await {
+                Ok(response) if response.status == 200 => response.text(),
+                Ok(_) => continue,
+                Err(HttpError::Cancelled) => return Err(FotmobError::Cancelled),
+                Err(_) => continue,
+            };
+            let formation = formation_from_match_page(&html, &visible_names);
+            cache.set_formation(team_id, &page_url, &visible_names, formation.clone());
+            if let Some(f) = formation {
+                observed.push((f, page_url));
             }
-        };
-        let formation = formation_from_match_page(&html, &visible_names);
-        cache.set_formation(team_id, &page_url, &visible_names, formation.clone());
-        if formation.is_none() {
-            tracing::debug!("No named lineup formation found on FotMob match page {page_url}");
         }
-        Ok(formation.map(|f| (f, page_url)))
+
+        if observed.is_empty() {
+            return Ok(None);
+        }
+        let mut counts: std::collections::HashMap<String, (usize, usize, String)> =
+            std::collections::HashMap::new();
+        for (idx, (form, url)) in observed.into_iter().enumerate() {
+            counts
+                .entry(form)
+                .and_modify(|(c, _, _)| *c += 1)
+                .or_insert((1, idx, url));
+        }
+        let best = counts
+            .into_iter()
+            .max_by(|(_, (c1, i1, _)), (_, (c2, i2, _))| c1.cmp(c2).then_with(|| i2.cmp(i1)))
+            .map(|(form, (_, _, url))| (form, url));
+        Ok(best)
     }
 
     async fn fetch_club(&self, run: &ClubRun<'_>, team_id: i64) -> Result<ClubResult, FotmobError> {
