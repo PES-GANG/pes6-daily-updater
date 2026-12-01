@@ -318,40 +318,43 @@ impl Pes6App {
         Some(tid)
     }
 
-    fn ensure_fotmob_logo(&mut self, ctx: &egui::Context, fm_id: i64) -> Option<egui::TextureId> {
-        if let Some(tex) = self.fotmob_logo_textures.get(&fm_id) {
+    fn ensure_remote_logo(
+        &mut self,
+        ctx: &egui::Context,
+        cache_key: i64,
+        cache_filename: String,
+        url: String,
+    ) -> Option<egui::TextureId> {
+        if let Some(tex) = self.fotmob_logo_textures.get(&cache_key) {
             return Some(tex.id());
         }
         if let Ok(guard) = self.fotmob_logos.lock() {
-            if let Some(entry) = guard.get(&fm_id) {
+            if let Some(entry) = guard.get(&cache_key) {
                 if let Some((w, h, rgba)) = entry {
                     let img = egui::ColorImage::from_rgba_unmultiplied([*w, *h], rgba);
                     let tex = ctx.load_texture(
-                        format!("fotmob_logo_{fm_id}"),
+                        format!("remote_logo_{cache_key}"),
                         img,
                         egui::TextureOptions::LINEAR,
                     );
                     let tid = tex.id();
-                    self.fotmob_logo_textures.insert(fm_id, tex);
+                    self.fotmob_logo_textures.insert(cache_key, tex);
                     return Some(tid);
                 }
                 return None;
             }
         }
-        if self.fotmob_logo_requested.insert(fm_id) {
+        if self.fotmob_logo_requested.insert(cache_key) {
             let logos = self.fotmob_logos.clone();
             let repaint_ctx = ctx.clone();
             self.runtime.spawn(async move {
                 let cache_path = app_data_dir()
                     .join("cache")
                     .join("logos")
-                    .join(format!("{fm_id}.png"));
+                    .join(cache_filename);
                 let bytes = if let Ok(b) = std::fs::read(&cache_path) {
                     Some(b)
                 } else {
-                    let url = format!(
-                        "https://images.fotmob.com/image_resources/logo/teamlogo/{fm_id}.png"
-                    );
                     match reqwest::get(&url).await {
                         Ok(resp) if resp.status().is_success() => {
                             if let Ok(b) = resp.bytes().await {
@@ -374,12 +377,30 @@ impl Pes6App {
                     Some((w as usize, h as usize, rgba.into_raw()))
                 });
                 if let Ok(mut guard) = logos.lock() {
-                    guard.insert(fm_id, decoded);
+                    guard.insert(cache_key, decoded);
                 }
                 repaint_ctx.request_repaint();
             });
         }
         None
+    }
+
+    fn ensure_fotmob_logo(&mut self, ctx: &egui::Context, fm_id: i64) -> Option<egui::TextureId> {
+        self.ensure_remote_logo(
+            ctx,
+            fm_id,
+            format!("{fm_id}.png"),
+            format!("https://images.fotmob.com/image_resources/logo/teamlogo/{fm_id}.png"),
+        )
+    }
+
+    fn ensure_tm_logo(&mut self, ctx: &egui::Context, verein_id: i64) -> Option<egui::TextureId> {
+        self.ensure_remote_logo(
+            ctx,
+            -verein_id.abs(),
+            format!("tm_{verein_id}.png"),
+            format!("https://tmssl.akamaized.net/images/wappen/head/{verein_id}.png"),
+        )
     }
 
     fn render_club_fotmob_controls(
@@ -405,15 +426,37 @@ impl Pes6App {
                 "https://www.transfermarkt.com/{}/leistungsdaten/verein/{}",
                 tm.slug, tm.verein_id
             );
-            let link = ui
-                .link(
-                    egui::RichText::new(format!("★ TM #{}", tm.verein_id))
-                        .small()
-                        .color(egui::Color32::from_rgb(195, 145, 255)),
-                )
-                .on_hover_text(format!(
-                    "Transfermarkt (país/división + titulares por minutos + formación)\nClick para abrir:\n{url}"
-                ));
+            let link = ui.link(
+                egui::RichText::new(format!("★ TM #{}", tm.verein_id))
+                    .small()
+                    .color(egui::Color32::from_rgb(195, 145, 255)),
+            );
+            if link.hovered() {
+                let ctx = ui.ctx().clone();
+                let pes6_tex = self.ensure_pes6_emblem(&ctx, id, club_emblems);
+                let tm_key = -tm.verein_id.abs();
+                let tm_tex = self.ensure_tm_logo(&ctx, tm.verein_id);
+                let tm_loading = self.fotmob_logo_requested.contains(&tm_key)
+                    && self
+                        .fotmob_logos
+                        .lock()
+                        .map(|g| !g.contains_key(&tm_key))
+                        .unwrap_or(false);
+                let tm_label = tm.slug.replace('-', " ");
+                link.clone().on_hover_ui(|ui| {
+                    draw_club_comparison_tooltip(
+                        ui,
+                        "★ Transfermarkt (país/división + minutos)",
+                        egui::Color32::from_rgb(195, 145, 255),
+                        club,
+                        pes6_tex,
+                        "En Transfermarkt",
+                        &tm_label,
+                        tm_tex,
+                        tm_loading,
+                    );
+                });
+            }
             if link.clicked() {
                 let _ = opener::open(&url);
             }
@@ -455,6 +498,7 @@ impl Pes6App {
                         egui::Color32::from_rgb(100, 195, 255),
                         club,
                         pes6_tex,
+                        "En FotMob",
                         &format!("FotMob #{m_id}"),
                         fm_tex,
                         fm_loading,
@@ -515,6 +559,7 @@ impl Pes6App {
                         badge_color,
                         club,
                         pes6_tex,
+                        "En FotMob",
                         &fm_name,
                         fm_tex,
                         fm_loading,
@@ -606,15 +651,16 @@ fn draw_club_comparison_tooltip(
     header_color: egui::Color32,
     club: &Pes6Club,
     pes6_tex: Option<egui::TextureId>,
-    fotmob_name: &str,
-    fotmob_tex: Option<egui::TextureId>,
-    fotmob_loading: bool,
+    remote_title: &str,
+    remote_name: &str,
+    remote_tex: Option<egui::TextureId>,
+    remote_loading: bool,
 ) {
     ui.set_max_width(240.0);
     ui.label(egui::RichText::new(header).small().strong().color(header_color));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        // Left: In-game PES 6 logo (Kitserver PNG or OF emblem or real OF colors)
+        // Left: In-game PES 6 logo (unnamed_536.bin or OF emblem or real OF colors)
         ui.allocate_ui(egui::vec2(108.0, 96.0), |ui| {
             ui.vertical(|ui| {
                 ui.label(egui::RichText::new("En PES 6").small().weak());
@@ -666,11 +712,11 @@ fn draw_club_comparison_tooltip(
 
         ui.separator();
 
-        // Right: FotMob official PNG logo
+        // Right: Remote source PNG logo (FotMob or Transfermarkt)
         ui.allocate_ui(egui::vec2(108.0, 96.0), |ui| {
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new("En FotMob").small().weak());
-                if let Some(tid) = fotmob_tex {
+                ui.label(egui::RichText::new(remote_title).small().weak());
+                if let Some(tid) = remote_tex {
                     ui.add(egui::Image::new(egui::load::SizedTexture::new(
                         tid,
                         egui::vec2(52.0, 52.0),
@@ -678,7 +724,7 @@ fn draw_club_comparison_tooltip(
                 } else {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
-                    let msg = if fotmob_loading { "..." } else { "N/A" };
+                    let msg = if remote_loading { "..." } else { "N/A" };
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
@@ -687,12 +733,12 @@ fn draw_club_comparison_tooltip(
                         egui::Color32::GRAY,
                     );
                 }
-                ui.label(egui::RichText::new(fotmob_name).small().strong());
+                ui.label(egui::RichText::new(remote_name).small().strong());
             });
         });
     });
     ui.add_space(2.0);
-    ui.label(egui::RichText::new("Click para abrir en FotMob").small().weak());
+    ui.label(egui::RichText::new("Click para abrir en el navegador").small().weak());
 }
 
 /// Decode all 140 real 64x64 in-game club crests from PES 6 `unnamed_536.bin`
