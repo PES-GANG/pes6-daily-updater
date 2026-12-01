@@ -716,9 +716,22 @@ pub async fn run_update(
             None
         };
 
-        // Optimize Starting XI + bench
+        // Resolve real starter IDs from FotMob's last lineup (if present)
+        let real_starter_ids: Vec<u16> = snap
+            .last_starters
+            .iter()
+            .filter_map(|sname| {
+                let sf = fl_text::fold_text(sname);
+                target_member_ids
+                    .iter()
+                    .find(|(_, _, name)| fl_text::fold_text(name) == sf)
+                    .map(|(pid, _, _)| *pid)
+            })
+            .collect();
+
+        // Optimize Starting XI + bench (using real starter hints + 2-opt positional refinement)
         if options.lineups {
-            if of.optimize_lineup(club_idx, captain_id) {
+            if of.optimize_lineup_with_starters(club_idx, captain_id, &real_starter_ids) {
                 report.lineups_optimized += 1;
             }
         } else if let Some(cid) = captain_id {

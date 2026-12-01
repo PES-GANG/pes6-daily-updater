@@ -267,6 +267,7 @@ pub async fn fetch_apifootball_club(
         primary_league_id: None,
         formation: modal_formation,
         formation_source_url: String::new(),
+        last_starters: Vec::new(),
     };
     let label = format!("API-Football ({resolved_name})");
     write_cached_snapshot(&cpath, &snap, &label);
@@ -453,6 +454,7 @@ pub async fn fetch_espn_club(
         primary_league_id: None,
         formation: None,
         formation_source_url: String::new(),
+        last_starters: Vec::new(),
     };
     let label = format!("ESPN {} ({})", matched.league, matched.name);
     write_cached_snapshot(&cpath, &snap, &label);

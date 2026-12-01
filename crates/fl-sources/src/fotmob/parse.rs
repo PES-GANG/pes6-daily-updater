@@ -425,6 +425,20 @@ pub(crate) fn extract_squad_snapshot(data: &Value, team_id: i64, team_name: &str
         .and_then(|o| o.get("lastLineupStats"))
         .and_then(|l| l.get("formation"))
         .and_then(formation_label);
+    let last_starters: Vec<String> = data
+        .get("overview")
+        .and_then(|o| o.get("lastLineupStats"))
+        .and_then(|l| l.get("starters"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let n = trimmed(m.get("name"));
+                    (!n.is_empty()).then_some(n)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let source_url = team_api_url(team_id);
     let primary_league_id = data
         .get("details")
@@ -444,6 +458,7 @@ pub(crate) fn extract_squad_snapshot(data: &Value, team_id: i64, team_name: &str
         source_url,
         primary_league_id,
         formation,
+        last_starters,
     }
 }
 

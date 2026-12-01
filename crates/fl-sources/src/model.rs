@@ -469,6 +469,9 @@ pub struct SquadSnapshot {
     pub primary_league_id: Option<i64>,
     pub formation: Option<String>,
     pub formation_source_url: String,
+    /// Player names from FotMob's latest real Starting XI (`overview.lastLineupStats.starters`).
+    #[serde(default)]
+    pub last_starters: Vec<String>,
 }
 
 /// Current captain marker extracted from a club's live team payload.

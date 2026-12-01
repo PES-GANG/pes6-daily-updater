@@ -89,118 +89,119 @@ pub struct FormationSlot {
     pub y: u8,
 }
 
-/// Canonical PES 6 formation presets matching real-world FotMob formations.
+/// Canonical PES 6 formation presets using authentic Konami pitch coordinates:
+/// `x` in `11..=43` (rendered as `(x - 2) * 7`), `y` in `16..=88` (rendered as `(y - 6) * 2`, center = 52).
 pub fn preset_for_formation(name: &str) -> Option<[FormationSlot; 10]> {
     let norm = name.trim().replace(' ', "");
     let s = |pos_code: u8, x: u8, y: u8| FormationSlot { pos_code, x, y };
     match norm.as_str() {
         "4-3-3" | "4-1-2-3" => Some([
-            s(1, 20, 38),  // LCB
-            s(2, 20, 66),  // RCB
-            s(8, 25, 14),  // LB
-            s(9, 25, 90),  // RB
-            s(12, 42, 52), // CDM
-            s(18, 56, 32), // LCM
-            s(19, 56, 72), // RCM
-            s(29, 78, 18), // LWF
-            s(30, 78, 86), // RWF
-            s(38, 86, 52), // CF
+            s(1, 11, 41),  // LCB
+            s(7, 11, 63),  // RCB
+            s(8, 15, 16),  // LB
+            s(9, 15, 88),  // RB
+            s(12, 20, 52), // CDM
+            s(17, 26, 38), // LCM
+            s(21, 26, 66), // RCM
+            s(29, 37, 22), // LWF
+            s(30, 37, 82), // RWF
+            s(38, 41, 52), // CF
         ]),
         "4-2-3-1" => Some([
-            s(1, 20, 38),  // LCB
-            s(2, 20, 66),  // RCB
-            s(8, 25, 14),  // LB
-            s(9, 25, 90),  // RB
-            s(11, 44, 38), // LDM
-            s(13, 44, 66), // RDM
-            s(22, 68, 16), // LM
-            s(26, 68, 52), // AM
-            s(23, 68, 88), // RM
-            s(38, 86, 52), // CF
+            s(1, 11, 41),  // LCB
+            s(7, 11, 63),  // RCB
+            s(8, 15, 16),  // LB
+            s(9, 15, 88),  // RB
+            s(11, 21, 41), // LDM
+            s(13, 21, 63), // RDM
+            s(22, 31, 20), // LM
+            s(26, 32, 52), // AM
+            s(23, 31, 84), // RM
+            s(38, 41, 52), // CF
         ]),
         "4-4-2" | "4-2-2-2" => Some([
-            s(1, 20, 38),  // LCB
-            s(2, 20, 66),  // RCB
-            s(8, 25, 14),  // LB
-            s(9, 25, 90),  // RB
-            s(18, 50, 38), // LCM
-            s(19, 50, 66), // RCM
-            s(22, 56, 14), // LM
-            s(23, 56, 90), // RM
-            s(37, 84, 38), // LCF
-            s(39, 84, 66), // RCF
+            s(1, 11, 41),  // LCB
+            s(7, 11, 63),  // RCB
+            s(8, 15, 16),  // LB
+            s(9, 15, 88),  // RB
+            s(17, 23, 42), // LCM
+            s(21, 23, 62), // RCM
+            s(22, 29, 22), // LM
+            s(23, 29, 82), // RM
+            s(37, 40, 41), // LCF
+            s(39, 40, 63), // RCF
         ]),
         "4-1-4-1" => Some([
-            s(1, 20, 38),  // LCB
-            s(2, 20, 66),  // RCB
-            s(8, 25, 14),  // LB
-            s(9, 25, 90),  // RB
-            s(12, 40, 52), // DM
-            s(18, 58, 38), // LCM
-            s(19, 58, 66), // RCM
-            s(22, 62, 14), // LM
-            s(23, 62, 90), // RM
-            s(38, 86, 52), // CF
+            s(1, 11, 41),  // LCB
+            s(7, 11, 63),  // RCB
+            s(8, 15, 16),  // LB
+            s(9, 15, 88),  // RB
+            s(12, 20, 52), // DM
+            s(17, 27, 41), // LCM
+            s(21, 27, 63), // RCM
+            s(22, 30, 20), // LM
+            s(23, 30, 84), // RM
+            s(38, 41, 52), // CF
         ]),
         "3-5-2" | "3-1-4-2" => Some([
-            s(1, 20, 28),  // LCB
-            s(2, 18, 52),  // CB
-            s(3, 20, 76),  // RCB
-            s(15, 48, 12), // LWB
-            s(16, 48, 92), // RWB
-            s(12, 42, 52), // DM
-            s(18, 58, 34), // LCM
-            s(19, 58, 70), // RCM
-            s(37, 84, 38), // LCF
-            s(39, 84, 66), // RCF
+            s(1, 12, 32),  // LCB
+            s(2, 11, 52),  // CB
+            s(7, 12, 72),  // RCB
+            s(15, 24, 16), // LWB
+            s(16, 24, 88), // RWB
+            s(12, 21, 52), // DM
+            s(17, 28, 38), // LCM
+            s(21, 28, 66), // RCM
+            s(37, 40, 41), // LCF
+            s(39, 40, 63), // RCF
         ]),
         "3-4-3" | "3-4-2-1" => Some([
-            s(1, 20, 28),  // LCB
-            s(2, 18, 52),  // CB
-            s(3, 20, 76),  // RCB
-            s(15, 48, 12), // LWB
-            s(16, 48, 92), // RWB
-            s(18, 48, 38), // LCM
-            s(19, 48, 66), // RCM
-            s(29, 76, 20), // LWF
-            s(30, 76, 84), // RWF
-            s(38, 86, 52), // CF
+            s(1, 12, 32),  // LCB
+            s(2, 11, 52),  // CB
+            s(7, 12, 72),  // RCB
+            s(15, 24, 16), // LWB
+            s(16, 24, 88), // RWB
+            s(17, 24, 41), // LCM
+            s(21, 24, 63), // RCM
+            s(29, 36, 22), // LWF
+            s(30, 36, 82), // RWF
+            s(38, 41, 52), // CF
         ]),
         "5-3-2" => Some([
-            s(1, 18, 30),  // LCB
-            s(2, 16, 52),  // CB
-            s(3, 18, 74),  // RCB
-            s(8, 28, 12),  // LB
-            s(9, 28, 92),  // RB
-            s(12, 46, 52), // DM
-            s(18, 56, 32), // LCM
-            s(19, 56, 72), // RCM
-            s(37, 84, 38), // LCF
-            s(39, 84, 66), // RCF
+            s(1, 11, 33),  // LCB
+            s(2, 10, 52),  // CB
+            s(7, 11, 71),  // RCB
+            s(8, 17, 16),  // LB
+            s(9, 17, 88),  // RB
+            s(12, 23, 52), // DM
+            s(17, 28, 36), // LCM
+            s(21, 28, 68), // RCM
+            s(37, 40, 41), // LCF
+            s(39, 40, 63), // RCF
         ]),
         "5-4-1" => Some([
-            s(1, 18, 30),  // LCB
-            s(2, 16, 52),  // CB
-            s(3, 18, 74),  // RCB
-            s(8, 28, 12),  // LB
-            s(9, 28, 92),  // RB
-            s(18, 52, 38), // LCM
-            s(19, 52, 66), // RCM
-            s(22, 58, 16), // LM
-            s(23, 58, 88), // RM
-            s(38, 86, 52), // CF
+            s(1, 11, 33),  // LCB
+            s(2, 10, 52),  // CB
+            s(7, 11, 71),  // RCB
+            s(8, 17, 16),  // LB
+            s(9, 17, 88),  // RB
+            s(17, 25, 41), // LCM
+            s(21, 25, 63), // RCM
+            s(22, 29, 20), // LM
+            s(23, 29, 84), // RM
+            s(38, 40, 52), // CF
         ]),
         "4-3-1-2" | "4-4-2-diamond" => Some([
-            s(1, 20, 38),  // LCB
-            s(2, 20, 66),  // RCB
-            s(8, 25, 14),  // LB
-            s(9, 25, 90),  // RB
-            s(12, 42, 52), // DM
-            s(18, 54, 30), // LCM
-            s(19, 54, 74), // RCM
-            s(26, 68, 52), // AM
-            s(37, 84, 38), // LCF
-            s(39, 84, 66), // RCF
+            s(1, 11, 41),  // LCB
+            s(7, 11, 63),  // RCB
+            s(8, 15, 16),  // LB
+            s(9, 15, 88),  // RB
+            s(12, 20, 52), // DM
+            s(17, 26, 35), // LCM
+            s(21, 26, 69), // RCM
+            s(26, 33, 52), // AM
+            s(37, 40, 41), // LCF
+            s(39, 40, 63), // RCF
         ]),
         _ => None,
     }
@@ -244,12 +245,22 @@ pub fn set_club_captain(data: &mut [u8], club_idx: usize, player_id: u16) -> boo
 }
 
 /// Pick the best Starting XI for the club's current formation positions and sort the bench
-/// by overall rating. Preserves each player's shirt number and updates captain if `captain_id`
-/// is provided.
+/// by overall rating. Uses registered position priority, left/right side compatibility,
+/// real-starter hints (from FotMob's last lineup), and 2-opt swap refinement so every
+/// player lands in their true best slot.
 pub fn optimize_club_lineup(
     data: &mut [u8],
     club_idx: usize,
     preferred_captain: Option<u16>,
+) -> bool {
+    optimize_club_lineup_with_starters(data, club_idx, preferred_captain, &[])
+}
+
+pub fn optimize_club_lineup_with_starters(
+    data: &mut [u8],
+    club_idx: usize,
+    preferred_captain: Option<u16>,
+    preferred_starters: &[u16],
 ) -> bool {
     if club_idx >= CLUB_TOTAL {
         return false;
@@ -272,46 +283,126 @@ pub fn optimize_club_lineup(
         return false;
     }
 
-    // Read the 11 formation positions
+    // Read the 11 formation positions and Y coordinates (for left/right flank fit)
     let mut target_positions = [Pes6Position::Cm; 11];
+    let mut target_y = [52u8; 11];
     target_positions[0] = Pes6Position::Gk;
     for i in 1..11 {
         target_positions[i] = form_pos_to_pes6(get_pos(data, form_sq, 0, i));
+        let y_addr = FORM_START_ADDR + 119 + FORM_SQUAD_SIZE * form_sq + 2 * (i - 1);
+        target_y[i] = data[y_addr];
     }
 
-    // Greedy best-fit assignment (GK first, then each outfield role)
-    let mut used = vec![false; members.len()];
-    let mut starters: Vec<(u16, u8)> = Vec::with_capacity(11);
+    let starter_set: std::collections::HashSet<u16> = preferred_starters.iter().copied().collect();
 
-    for &pos in &target_positions {
-        let mut best_idx = None;
-        let mut best_score = i32::MIN;
-        for (idx, &(pid, _)) in members.iter().enumerate() {
-            if used[idx] {
-                continue;
-            }
-            let natural = has_position(data, pid, pos);
+    // Precompute fit score matrix: fit[slot][member_idx]
+    let n = members.len();
+    let mut fit = vec![vec![0i32; n]; 11];
+    for (slot, (&pos, &y)) in target_positions.iter().zip(target_y.iter()).enumerate() {
+        for (mi, &(pid, _)) in members.iter().enumerate() {
             let is_gk = has_position(data, pid, Pes6Position::Gk);
+            let reg = crate::player::Pes6Position::from_reg_code(
+                crate::player::get_stat(data, pid, crate::player::fields::REG_POS) as u8,
+            )
+            .unwrap_or(Pes6Position::Cm);
+            let natural = has_position(data, pid, pos);
             let ov = i32::from(compute_overall(data, pid, pos));
-            let score = if pos == Pes6Position::Gk {
-                if is_gk { ov + 1000 } else { ov - 500 }
+            let left_footed = crate::player::get_stat(data, pid, crate::player::fields::FOOT) == 1;
+            let real_starter_bonus = if starter_set.contains(&pid) { 65 } else { 0 };
+
+            let pos_bonus = if pos == Pes6Position::Gk {
+                if reg == Pes6Position::Gk {
+                    1500
+                } else if is_gk {
+                    1200
+                } else {
+                    -1000
+                }
             } else if is_gk {
-                ov - 1000 // never put a GK outfield if any outfield player exists
+                -2000 // never put a GK outfield
+            } else if reg == pos {
+                320
             } else if natural {
-                ov + 200
+                200
             } else {
-                ov
+                // Penalize cross-line mismatches (e.g., CF playing CB)
+                0
             };
-            if score > best_score {
-                best_score = score;
-                best_idx = Some(idx);
-            }
-        }
-        if let Some(idx) = best_idx {
-            used[idx] = true;
-            starters.push(members[idx]);
+
+            // Side bonus for wide slots (y <= 30 = left flank, y >= 74 = right flank)
+            let side_bonus = if y <= 30 {
+                if left_footed { 14 } else { 0 }
+            } else if y >= 74 {
+                if !left_footed { 14 } else { 0 }
+            } else {
+                0
+            };
+
+            fit[slot][mi] = ov + pos_bonus + side_bonus + real_starter_bonus;
         }
     }
+
+    // Initial greedy assignment (most scarce positions first: GK, then slots with fewest natural players)
+    let mut slot_order: Vec<usize> = (0..11).collect();
+    slot_order.sort_by_key(|&s| {
+        if s == 0 {
+            0usize
+        } else {
+            let pos = target_positions[s];
+            1 + members
+                .iter()
+                .filter(|&&(pid, _)| has_position(data, pid, pos))
+                .count()
+        }
+    });
+
+    let mut assigned = [usize::MAX; 11];
+    let mut used = vec![false; n];
+    for s in slot_order {
+        if let Some((best_mi, _)) = (0..n)
+            .filter(|&mi| !used[mi])
+            .map(|mi| (mi, fit[s][mi]))
+            .max_by_key(|&(_, sc)| sc)
+        {
+            assigned[s] = best_mi;
+            used[best_mi] = true;
+        }
+    }
+
+    // 2-opt swap refinement (both within XI and swapping an XI player with a bench player)
+    for _ in 0..8 {
+        let mut improved = false;
+        // Swap pairs within Starting XI
+        for s1 in 1..11 {
+            for s2 in (s1 + 1)..11 {
+                let m1 = assigned[s1];
+                let m2 = assigned[s2];
+                if fit[s1][m2] + fit[s2][m1] > fit[s1][m1] + fit[s2][m2] {
+                    assigned[s1] = m2;
+                    assigned[s2] = m1;
+                    improved = true;
+                }
+            }
+        }
+        // Swap any starter with a better-fitting bench player
+        for s in 1..11 {
+            let cur = assigned[s];
+            for mi in 0..n {
+                if !used[mi] && fit[s][mi] > fit[s][cur] {
+                    used[cur] = false;
+                    used[mi] = true;
+                    assigned[s] = mi;
+                    improved = true;
+                    break;
+                }
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+
+    let starters: Vec<(u16, u8)> = assigned.iter().map(|&mi| members[mi]).collect();
 
     // Remaining players on bench, sorted by their best overall rating descending
     let mut bench: Vec<(u16, u8)> = members
@@ -347,7 +438,7 @@ pub fn optimize_club_lineup(
         }
     }
 
-    // Ensure captain is valid (prefer requested captain if in XI, else highest-mentality outfield starter)
+    // Ensure captain is valid (prefer requested captain if in XI, else slot 1)
     if let Some(cap_id) = preferred_captain {
         if set_club_captain(data, club_idx, cap_id) {
             return true;

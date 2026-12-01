@@ -342,4 +342,18 @@ impl OptionFile {
     pub fn optimize_lineup(&mut self, club_idx: usize, preferred_captain: Option<u16>) -> bool {
         formation::optimize_club_lineup(&mut self.data, club_idx, preferred_captain)
     }
+
+    pub fn optimize_lineup_with_starters(
+        &mut self,
+        club_idx: usize,
+        preferred_captain: Option<u16>,
+        preferred_starters: &[u16],
+    ) -> bool {
+        formation::optimize_club_lineup_with_starters(
+            &mut self.data,
+            club_idx,
+            preferred_captain,
+            preferred_starters,
+        )
+    }
 }
