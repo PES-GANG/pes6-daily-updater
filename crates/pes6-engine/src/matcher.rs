@@ -87,9 +87,92 @@ fn expand_club_alias(raw: &str) -> String {
         "inter miami" => "inter miami cf",
         "al nassr" => "al nassr fc",
         "al hilal" => "al hilal",
+        "atletico mineiro" => "atletico mg",
+        "junior barranquilla" => "junior",
+        "independiente santa fe" => "santa fe",
+        "central cordoba" => "central cordoba de santiago",
+        "santiago morning" => "santiago morning",
         other => other,
     };
     fl_text::clean_club_name(expanded)
+}
+
+/// Deeper club core normalizer that strips South American & European prefixes/suffixes
+/// ("Deportes", "Club Atletico", "EC", "CD", "de Arica", "De Santiago", etc.)
+/// so minor naming differences between PES 6 patches and FotMob match cleanly.
+fn normalize_club_core(raw: &str) -> String {
+    let base = fl_text::fold_text(&raw.replace('-', " "));
+    let prefixes = [
+        "club social y deportivo ",
+        "club atletico ",
+        "club deportivo ",
+        "esporte clube ",
+        "deportes ",
+        "deportivo ",
+        "provincial ",
+        "club ",
+        "ec ",
+        "se ",
+        "cr ",
+        "cd ",
+        "ca ",
+        "cs ",
+        "sc ",
+        "fc ",
+        "cf ",
+        "ud ",
+        "rcd ",
+        "rc ",
+        "sd ",
+        "fk ",
+        "sk ",
+        "sl ",
+        "ac ",
+        "as ",
+        "ss ",
+        "afc ",
+    ];
+    let suffixes = [
+        " de vina del mar",
+        " de los andes",
+        " de santiago",
+        " de quillota",
+        " de arica",
+        " de talca",
+        " barranquilla",
+        " fc",
+        " cf",
+        " sc",
+        " cd",
+        " ec",
+        " kv",
+        " sk",
+        " fk",
+        " sp",
+        " lp",
+    ];
+    let mut s = base;
+    loop {
+        let before = s.clone();
+        for p in prefixes {
+            if let Some(rest) = s.strip_prefix(p) {
+                if rest.trim().len() >= 4 {
+                    s = rest.trim().to_owned();
+                }
+            }
+        }
+        for suf in suffixes {
+            if let Some(rest) = s.strip_suffix(suf) {
+                if rest.trim().len() >= 4 {
+                    s = rest.trim().to_owned();
+                }
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    fl_text::clean_club_name(&s)
 }
 
 #[derive(Debug, Clone)]
@@ -102,22 +185,26 @@ pub struct MatchedClub {
 
 /// Match PES 6 clubs (up to 140) against the FotMob club catalog.
 pub fn match_clubs(clubs: &[Pes6Club], catalog: &[TeamEntry]) -> Vec<MatchedClub> {
-    // Pre-clean senior FotMob catalog entries
+    // Pre-clean senior FotMob catalog entries with both standard clean name and deep core name
     let cleaned_catalog: Vec<(&TeamEntry, String, String)> = catalog
         .iter()
         .filter(|e| !fl_text::has_non_senior_marker(&e.name))
         .map(|e| {
-            let folded = fl_text::fold_text(&e.name);
             let clean = fl_text::clean_club_name(&e.name);
-            (e, folded, clean)
+            let core = normalize_club_core(&e.name);
+            (e, clean, core)
         })
         .collect();
 
-    // Fast exact lookup map by cleaned club name
+    // Fast exact lookup maps
     let mut exact_map: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (idx, (_, _, clean)) in cleaned_catalog.iter().enumerate() {
+    let mut core_map: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (idx, (_, clean, core)) in cleaned_catalog.iter().enumerate() {
         if !clean.is_empty() {
             exact_map.entry(clean.as_str()).or_default().push(idx);
+        }
+        if !core.is_empty() {
+            core_map.entry(core.as_str()).or_default().push(idx);
         }
     }
 
@@ -136,7 +223,8 @@ pub fn match_clubs(clubs: &[Pes6Club], catalog: &[TeamEntry]) -> Vec<MatchedClub
             continue;
         }
         let target_clean = expand_club_alias(raw_name);
-        if target_clean.len() < 3 {
+        let target_core = normalize_club_core(raw_name);
+        if target_clean.len() < 3 && target_core.len() < 3 {
             continue;
         }
 
@@ -159,20 +247,44 @@ pub fn match_clubs(clubs: &[Pes6Club], catalog: &[TeamEntry]) -> Vec<MatchedClub
             }
         }
 
-        // 2. Fuzzy match with high threshold (>= 88.0)
+        // 2. Exact deep core name match (e.g., "Deportes La Serena" == "La Serena",
+        //    "Peñarol" == "Club Atletico Penarol", "EC Bahia" == "Bahia")
+        if let Some(indices) = core_map
+            .get(target_core.as_str())
+            .or_else(|| core_map.get(target_clean.as_str()))
+        {
+            if let Some(&best_i) = indices
+                .iter()
+                .filter(|&&i| !used_fotmob_ids.contains(&cleaned_catalog[i].0.fotmob_id))
+                .min_by_key(|&&i| cleaned_catalog[i].0.fotmob_id)
+            {
+                let entry = cleaned_catalog[best_i].0;
+                used_fotmob_ids.insert(entry.fotmob_id);
+                matched.push(MatchedClub {
+                    pes6_club: club.clone(),
+                    fotmob_id: entry.fotmob_id,
+                    fotmob_name: entry.name.clone(),
+                    score: 98.0,
+                });
+                continue;
+            }
+        }
+
+        // 3. Fuzzy match on both cleaned and core names (balanced threshold >= 84.0)
         let mut best: Option<(usize, f64)> = None;
-        for (idx, (entry, _, clean)) in cleaned_catalog.iter().enumerate() {
+        for (idx, (entry, clean, core)) in cleaned_catalog.iter().enumerate() {
             if clean.is_empty() || used_fotmob_ids.contains(&entry.fotmob_id) {
                 continue;
             }
-            // Quick length guard
-            if clean.len().abs_diff(target_clean.len()) > 14 {
+            if core.len().abs_diff(target_core.len()) > 18 {
                 continue;
             }
-            let ratio = fl_text::fuzz::ratio(&target_clean, clean);
-            let token = fl_text::fuzz::token_set_ratio(&target_clean, clean);
-            let score = ratio * 0.6 + token * 0.4;
-            if score >= 88.0 {
+            let r1 = fl_text::fuzz::ratio(&target_clean, clean);
+            let t1 = fl_text::fuzz::token_set_ratio(&target_clean, clean);
+            let r2 = fl_text::fuzz::ratio(&target_core, core);
+            let t2 = fl_text::fuzz::token_set_ratio(&target_core, core);
+            let score = (r1 * 0.45 + t1 * 0.55).max(r2 * 0.45 + t2 * 0.55);
+            if score >= 84.0 {
                 let is_better = match best {
                     None => true,
                     Some((prev_idx, prev_score)) => {
