@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use pes6_engine::{
-    AppSettings, ProgressEvent, RunReport, UpdateOptions, backups_dir, discover_option_files,
-    load_manual_fotmob_ids, load_settings, parse_fotmob_id_input, preview_fotmob_matches,
-    save_manual_fotmob_ids, save_settings,
+    AppSettings, FotmobMatchPreview, ProgressEvent, RunReport, UpdateOptions, backups_dir,
+    discover_option_files, load_manual_fotmob_ids, load_settings, parse_fotmob_id_input,
+    preview_fotmob_matches, save_manual_fotmob_ids, save_settings,
 };
 use pes6_save::{OptionFile, Pes6LeagueClub, Pes6LeagueGroup};
 
@@ -34,7 +34,7 @@ struct FileSummary {
     free_slots: usize,
     leagues: Vec<Pes6LeagueGroup>,
     all_clubs_editor: Vec<Pes6LeagueClub>,
-    fotmob_matches: HashMap<usize, (i64, String)>,
+    fotmob_matches: HashMap<usize, FotmobMatchPreview>,
 }
 
 pub struct Pes6App {
@@ -45,10 +45,11 @@ pub struct Pes6App {
     club_view: ClubViewMode,
     only_unmatched_filter: bool,
     selected_club_ids: HashSet<usize>,
-    /// Per-club user input: accepts a numeric FotMob ID (`9825`), a FotMob URL,
-    /// or a fallback URL (Wikipedia / Transfermarkt / BeSoccer).
+    /// Per-club user input: accepts a numeric FotMob ID (`9825`) or FotMob URL.
     custom_inputs: HashMap<usize, String>,
-    /// Persisted manual FotMob IDs keyed by lowercase club name.
+    /// Club indices explicitly unlinked from FotMob by clicking `✕`.
+    unlinked_clubs: HashSet<usize>,
+    /// Persisted manual FotMob IDs keyed by lowercase club name (`0` = explicitly unlinked).
     saved_manual_ids: HashMap<String, i64>,
     settings: AppSettings,
     club_search: String,
@@ -88,6 +89,7 @@ impl Pes6App {
             only_unmatched_filter: false,
             selected_club_ids: HashSet::new(),
             custom_inputs: HashMap::new(),
+            unlinked_clubs: HashSet::new(),
             saved_manual_ids,
             settings,
             club_search: String::new(),
@@ -124,12 +126,17 @@ impl Pes6App {
                 let players = of.players();
                 let named_players = players.iter().filter(|p| !p.is_unused_slot()).count();
                 let free_slots = of.available_creation_slots();
-                // Pre-populate any saved manual FotMob IDs for clubs in this Option File
+                // Pre-populate any saved manual FotMob IDs (or explicit unlinks <= 0) for clubs in this Option File
                 self.custom_inputs.clear();
+                self.unlinked_clubs.clear();
                 for c in &raw_clubs {
                     let key = c.name.trim().to_lowercase();
                     if let Some(&fm_id) = self.saved_manual_ids.get(&key) {
-                        self.custom_inputs.insert(c.index, fm_id.to_string());
+                        if fm_id > 0 {
+                            self.custom_inputs.insert(c.index, fm_id.to_string());
+                        } else {
+                            self.unlinked_clubs.insert(c.index);
+                        }
                     }
                 }
                 // Start with no clubs checked so the user picks specific teams deliberately
@@ -164,6 +171,9 @@ impl Pes6App {
             Some(ids)
         };
         let mut manual_fotmob_ids = HashMap::new();
+        for &club_idx in &self.unlinked_clubs {
+            manual_fotmob_ids.insert(club_idx, 0);
+        }
         for (&club_idx, raw) in &self.custom_inputs {
             if let Some(fm_id) = parse_fotmob_id_input(raw) {
                 manual_fotmob_ids.insert(club_idx, fm_id);
@@ -201,6 +211,134 @@ impl Pes6App {
         });
 
         self.screen = Screen::Running { progress, result };
+    }
+
+    fn effective_fotmob_id(
+        &self,
+        club_idx: usize,
+        fm_map: &HashMap<usize, FotmobMatchPreview>,
+    ) -> Option<i64> {
+        if let Some(manual_id) = self
+            .custom_inputs
+            .get(&club_idx)
+            .and_then(|s| parse_fotmob_id_input(s))
+        {
+            Some(manual_id)
+        } else if !self.unlinked_clubs.contains(&club_idx) {
+            fm_map.get(&club_idx).map(|m| m.fotmob_id)
+        } else {
+            None
+        }
+    }
+
+    fn render_club_fotmob_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: usize,
+        club_name: &str,
+        player_count: usize,
+        fm_map: &HashMap<usize, FotmobMatchPreview>,
+        input_width: f32,
+        hint_text: &str,
+    ) {
+        let key = club_name.trim().to_lowercase();
+        let manual_id = self
+            .custom_inputs
+            .get(&id)
+            .and_then(|s| parse_fotmob_id_input(s));
+
+        if let Some(m_id) = manual_id {
+            let url = format!("https://www.fotmob.com/teams/{m_id}/overview");
+            let link = ui
+                .link(
+                    egui::RichText::new(format!("★ Manual #{m_id}"))
+                        .small()
+                        .color(egui::Color32::from_rgb(100, 195, 255)),
+                )
+                .on_hover_text(format!("Click para verificar en FotMob:\n{url}"));
+            if link.clicked() {
+                let _ = opener::open(&url);
+            }
+            if ui
+                .small_button(
+                    egui::RichText::new("✕")
+                        .small()
+                        .color(egui::Color32::from_rgb(235, 110, 110)),
+                )
+                .on_hover_text("Eliminar ID manual")
+                .clicked()
+            {
+                self.custom_inputs.remove(&id);
+                self.saved_manual_ids.remove(&key);
+                save_manual_fotmob_ids(&self.saved_manual_ids);
+            }
+        } else if !self.unlinked_clubs.contains(&id)
+            && let Some(m) = fm_map.get(&id)
+        {
+            let url = format!("https://www.fotmob.com/teams/{}/overview", m.fotmob_id);
+            let (badge_text, badge_color, hover) = if m.needs_review {
+                (
+                    format!("⚠ FotMob #{}", m.fotmob_id),
+                    egui::Color32::from_rgb(245, 195, 70),
+                    format!(
+                        "⚠ Revisar manualmente ({})\nFotMob: {}\nClick para abrir:\n{url}",
+                        m.reason, m.fotmob_name
+                    ),
+                )
+            } else {
+                (
+                    format!("✓ FotMob #{}", m.fotmob_id),
+                    egui::Color32::from_rgb(100, 210, 120),
+                    format!("FotMob: {}\nCoincidencia exacta\nClick para abrir:\n{url}", m.fotmob_name),
+                )
+            };
+            let link = ui
+                .link(egui::RichText::new(badge_text).small().color(badge_color))
+                .on_hover_text(hover);
+            if link.clicked() {
+                let _ = opener::open(&url);
+            }
+            if ui
+                .small_button(
+                    egui::RichText::new("✕")
+                        .small()
+                        .color(egui::Color32::from_rgb(235, 110, 110)),
+                )
+                .on_hover_text("Desvincular conexión de FotMob (si el club está mal asignado)")
+                .clicked()
+            {
+                self.unlinked_clubs.insert(id);
+                self.saved_manual_ids.insert(key.clone(), 0);
+                save_manual_fotmob_ids(&self.saved_manual_ids);
+            }
+        } else if player_count > 0 {
+            ui.label(
+                egui::RichText::new("⚠ Sin FotMob")
+                    .small()
+                    .color(egui::Color32::from_rgb(185, 145, 75)),
+            );
+        }
+
+        if player_count > 0 {
+            let entry = self.custom_inputs.entry(id).or_default();
+            let resp = ui.add(
+                egui::TextEdit::singleline(entry)
+                    .desired_width(input_width)
+                    .hint_text(hint_text),
+            );
+            if resp.changed() {
+                if let Some(fm_id) = parse_fotmob_id_input(entry) {
+                    self.unlinked_clubs.remove(&id);
+                    self.saved_manual_ids.insert(key, fm_id);
+                    save_manual_fotmob_ids(&self.saved_manual_ids);
+                } else if entry.trim().is_empty()
+                    && !self.unlinked_clubs.contains(&id)
+                    && self.saved_manual_ids.remove(&key).is_some()
+                {
+                    save_manual_fotmob_ids(&self.saved_manual_ids);
+                }
+            }
+        }
     }
 }
 
@@ -441,7 +579,8 @@ impl eframe::App for Pes6App {
                                     ClubViewMode::EditorOrder => {
                                         for item in &editor_list {
                                             let id = item.club.index;
-                                            let has_fm = fm_map.contains_key(&id);
+                                            let has_fm =
+                                                self.effective_fotmob_id(id, &fm_map).is_some();
                                             if self.only_unmatched_filter && has_fm {
                                                 continue;
                                             }
@@ -468,92 +607,15 @@ impl eframe::App for Pes6App {
                                                         self.selected_club_ids.remove(&id);
                                                     }
                                                 }
-                                                if let Some(manual_id) = self
-                                                    .custom_inputs
-                                                    .get(&id)
-                                                    .and_then(|s| parse_fotmob_id_input(s))
-                                                {
-                                                    let url = format!(
-                                                        "https://www.fotmob.com/teams/{manual_id}/overview"
-                                                    );
-                                                    let link = ui
-                                                        .link(
-                                                            egui::RichText::new(format!(
-                                                                "★ Manual #{manual_id}"
-                                                            ))
-                                                            .small()
-                                                            .color(egui::Color32::from_rgb(
-                                                                100, 195, 255,
-                                                            )),
-                                                        )
-                                                        .on_hover_text(format!(
-                                                            "Click para verificar en FotMob:\n{url}"
-                                                        ));
-                                                    if link.clicked() {
-                                                        let _ = opener::open(&url);
-                                                    }
-                                                } else if let Some((fm_id, fm_name)) =
-                                                    fm_map.get(&id)
-                                                {
-                                                    let url = format!(
-                                                        "https://www.fotmob.com/teams/{fm_id}/overview"
-                                                    );
-                                                    let link = ui
-                                                        .link(
-                                                            egui::RichText::new(format!(
-                                                                "✓ FotMob #{fm_id}"
-                                                            ))
-                                                            .small()
-                                                            .color(egui::Color32::from_rgb(
-                                                                100, 210, 120,
-                                                            )),
-                                                        )
-                                                        .on_hover_text(format!(
-                                                            "FotMob: {fm_name}\nClick para abrir:\n{url}"
-                                                        ));
-                                                    if link.clicked() {
-                                                        let _ = opener::open(&url);
-                                                    }
-                                                } else if item.player_count > 0 {
-                                                    ui.label(
-                                                        egui::RichText::new("⚠ Sin FotMob")
-                                                            .small()
-                                                            .color(egui::Color32::from_rgb(
-                                                                240, 190, 80,
-                                                            )),
-                                                    );
-                                                }
-                                                if item.player_count > 0 {
-                                                    let entry =
-                                                        self.custom_inputs.entry(id).or_default();
-                                                    let resp = ui.add(
-                                                        egui::TextEdit::singleline(entry)
-                                                            .desired_width(140.0)
-                                                            .hint_text("ID FotMob o link..."),
-                                                    );
-                                                    if resp.changed() {
-                                                        let key =
-                                                            item.club.name.trim().to_lowercase();
-                                                        if let Some(fm_id) =
-                                                            parse_fotmob_id_input(entry)
-                                                        {
-                                                            self.saved_manual_ids
-                                                                .insert(key, fm_id);
-                                                            save_manual_fotmob_ids(
-                                                                &self.saved_manual_ids,
-                                                            );
-                                                        } else if entry.trim().is_empty()
-                                                            && self
-                                                                .saved_manual_ids
-                                                                .remove(&key)
-                                                                .is_some()
-                                                        {
-                                                            save_manual_fotmob_ids(
-                                                                &self.saved_manual_ids,
-                                                            );
-                                                        }
-                                                    }
-                                                }
+                                                self.render_club_fotmob_controls(
+                                                    ui,
+                                                    id,
+                                                    &item.club.name,
+                                                    item.player_count,
+                                                    &fm_map,
+                                                    140.0,
+                                                    "ID FotMob o link...",
+                                                );
                                             });
                                         }
                                     }
@@ -564,7 +626,12 @@ impl eframe::App for Pes6App {
                                                 .iter()
                                                 .filter(|c| {
                                                     if self.only_unmatched_filter
-                                                        && fm_map.contains_key(&c.club.index)
+                                                        && self
+                                                            .effective_fotmob_id(
+                                                                c.club.index,
+                                                                &fm_map,
+                                                            )
+                                                            .is_some()
                                                     {
                                                         return false;
                                                     }
@@ -589,6 +656,13 @@ impl eframe::App for Pes6App {
                                                     self.selected_club_ids.contains(&c.club.index)
                                                 })
                                                 .count();
+                                            let league_fm_ids: Vec<i64> = league
+                                                .clubs
+                                                .iter()
+                                                .filter_map(|c| {
+                                                    self.effective_fotmob_id(c.club.index, &fm_map)
+                                                })
+                                                .collect();
                                             let header = format!(
                                                 "{} ({}/{})",
                                                 league.name,
@@ -616,6 +690,30 @@ impl eframe::App for Pes6App {
                                                                 .remove(&c.club.index);
                                                         }
                                                     }
+                                                    if !league_fm_ids.is_empty() {
+                                                        if ui
+                                                            .small_button(
+                                                                egui::RichText::new(format!(
+                                                                    "🔗 Abrir FotMob ({})",
+                                                                    league_fm_ids.len()
+                                                                ))
+                                                                .color(egui::Color32::from_rgb(
+                                                                    100, 210, 120,
+                                                                )),
+                                                            )
+                                                            .on_hover_text(format!(
+                                                                "Abre en el navegador los {} equipos encontrados de esta liga",
+                                                                league_fm_ids.len()
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            for fm_id in &league_fm_ids {
+                                                                let _ = opener::open(format!(
+                                                                    "https://www.fotmob.com/teams/{fm_id}/overview"
+                                                                ));
+                                                            }
+                                                        }
+                                                    }
                                                 });
                                                 for item in &matching {
                                                     let id = item.club.index;
@@ -637,97 +735,15 @@ impl eframe::App for Pes6App {
                                                                 self.selected_club_ids.remove(&id);
                                                             }
                                                         }
-                                                        if let Some(manual_id) = self
-                                                            .custom_inputs
-                                                            .get(&id)
-                                                            .and_then(|s| parse_fotmob_id_input(s))
-                                                        {
-                                                            let url = format!(
-                                                                "https://www.fotmob.com/teams/{manual_id}/overview"
-                                                            );
-                                                            let link = ui
-                                                                .link(
-                                                                    egui::RichText::new(format!(
-                                                                        "★ Manual #{manual_id}"
-                                                                    ))
-                                                                    .small()
-                                                                    .color(egui::Color32::from_rgb(
-                                                                        100, 195, 255,
-                                                                    )),
-                                                                )
-                                                                .on_hover_text(format!(
-                                                                    "Click para verificar en FotMob:\n{url}"
-                                                                ));
-                                                            if link.clicked() {
-                                                                let _ = opener::open(&url);
-                                                            }
-                                                        } else if let Some((fm_id, fm_name)) =
-                                                            fm_map.get(&id)
-                                                        {
-                                                            let url = format!(
-                                                                "https://www.fotmob.com/teams/{fm_id}/overview"
-                                                            );
-                                                            let link = ui
-                                                                .link(
-                                                                    egui::RichText::new(format!(
-                                                                        "✓ FotMob #{fm_id}"
-                                                                    ))
-                                                                    .small()
-                                                                    .color(egui::Color32::from_rgb(
-                                                                        100, 210, 120,
-                                                                    )),
-                                                                )
-                                                                .on_hover_text(format!(
-                                                                    "FotMob: {fm_name}\nClick para abrir:\n{url}"
-                                                                ));
-                                                            if link.clicked() {
-                                                                let _ = opener::open(&url);
-                                                            }
-                                                        } else {
-                                                            ui.label(
-                                                                egui::RichText::new("⚠ Sin FotMob")
-                                                                    .small()
-                                                                    .color(
-                                                                        egui::Color32::from_rgb(
-                                                                            240, 190, 80,
-                                                                        ),
-                                                                    ),
-                                                            );
-                                                        }
-                                                        let entry = self
-                                                            .custom_inputs
-                                                            .entry(id)
-                                                            .or_default();
-                                                        let resp = ui.add(
-                                                            egui::TextEdit::singleline(entry)
-                                                                .desired_width(155.0)
-                                                                .hint_text("ID FotMob o URL..."),
+                                                        self.render_club_fotmob_controls(
+                                                            ui,
+                                                            id,
+                                                            &item.club.name,
+                                                            item.player_count,
+                                                            &fm_map,
+                                                            155.0,
+                                                            "ID FotMob o URL...",
                                                         );
-                                                        if resp.changed() {
-                                                            let key = item
-                                                                .club
-                                                                .name
-                                                                .trim()
-                                                                .to_lowercase();
-                                                            if let Some(fm_id) =
-                                                                parse_fotmob_id_input(entry)
-                                                            {
-                                                                self.saved_manual_ids
-                                                                    .insert(key, fm_id);
-                                                                save_manual_fotmob_ids(
-                                                                    &self.saved_manual_ids,
-                                                                );
-                                                            } else if entry.trim().is_empty()
-                                                                && self
-                                                                    .saved_manual_ids
-                                                                    .remove(&key)
-                                                                    .is_some()
-                                                            {
-                                                                save_manual_fotmob_ids(
-                                                                    &self.saved_manual_ids,
-                                                                );
-                                                            }
-                                                        }
                                                     });
                                                 }
                                             });

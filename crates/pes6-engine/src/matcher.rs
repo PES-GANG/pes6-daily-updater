@@ -175,12 +175,29 @@ fn normalize_club_core(raw: &str) -> String {
     fl_text::clean_club_name(&s)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClubMatchKind {
+    /// Direct exact cleaned-name match (no alias, no prefix/suffix stripping, no fuzzy).
+    Exact,
+    /// Matched via explicit alias or `normalize_club_core` prefix/suffix stripping.
+    Normalized,
+    /// Matched via fuzzy string similarity.
+    Fuzzy,
+}
+
 #[derive(Debug, Clone)]
 pub struct MatchedClub {
     pub pes6_club: Pes6Club,
     pub fotmob_id: i64,
     pub fotmob_name: String,
     pub score: f64,
+    pub match_kind: ClubMatchKind,
+}
+
+impl MatchedClub {
+    pub fn needs_review(&self) -> bool {
+        !matches!(self.match_kind, ClubMatchKind::Exact)
+    }
 }
 
 /// Match PES 6 clubs (up to 140) against the FotMob club catalog.
@@ -222,7 +239,9 @@ pub fn match_clubs(clubs: &[Pes6Club], catalog: &[TeamEntry]) -> Vec<MatchedClub
         {
             continue;
         }
+        let direct_clean = fl_text::clean_club_name(&raw_name.replace('-', " "));
         let target_clean = expand_club_alias(raw_name);
+        let used_alias = target_clean != direct_clean;
         let target_core = normalize_club_core(raw_name);
         if target_clean.len() < 3 && target_core.len() < 3 {
             continue;
@@ -242,6 +261,11 @@ pub fn match_clubs(clubs: &[Pes6Club], catalog: &[TeamEntry]) -> Vec<MatchedClub
                     fotmob_id: entry.fotmob_id,
                     fotmob_name: entry.name.clone(),
                     score: 100.0,
+                    match_kind: if used_alias {
+                        ClubMatchKind::Normalized
+                    } else {
+                        ClubMatchKind::Exact
+                    },
                 });
                 continue;
             }
@@ -265,6 +289,7 @@ pub fn match_clubs(clubs: &[Pes6Club], catalog: &[TeamEntry]) -> Vec<MatchedClub
                     fotmob_id: entry.fotmob_id,
                     fotmob_name: entry.name.clone(),
                     score: 98.0,
+                    match_kind: ClubMatchKind::Normalized,
                 });
                 continue;
             }
@@ -307,6 +332,7 @@ pub fn match_clubs(clubs: &[Pes6Club], catalog: &[TeamEntry]) -> Vec<MatchedClub
                 fotmob_id: entry.fotmob_id,
                 fotmob_name: entry.name.clone(),
                 score,
+                match_kind: ClubMatchKind::Fuzzy,
             });
         }
     }

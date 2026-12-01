@@ -20,13 +20,21 @@ use pes6_save::{
 };
 
 use crate::config::{ProgressEvent, RunReport, UpdateOptions};
-use crate::matcher::{PlayerIndex, match_clubs};
+use crate::matcher::{ClubMatchKind, PlayerIndex, match_clubs};
 use crate::paths::{cache_dir, catalog_cache_path, create_backup, save_report};
 use crate::providers::{fetch_apifootball_club, fetch_espn_club, load_espn_catalog};
 
+#[derive(Debug, Clone)]
+pub struct FotmobMatchPreview {
+    pub fotmob_id: i64,
+    pub fotmob_name: String,
+    pub needs_review: bool,
+    pub reason: String,
+}
+
 /// Quickly check which PES 6 clubs match the locally cached FotMob catalog (no network I/O).
-/// Returns `club_index -> (fotmob_id, fotmob_name)`.
-pub fn preview_fotmob_matches(clubs: &[pes6_save::Pes6Club]) -> HashMap<usize, (i64, String)> {
+/// Returns `club_index -> FotmobMatchPreview`.
+pub fn preview_fotmob_matches(clubs: &[pes6_save::Pes6Club]) -> HashMap<usize, FotmobMatchPreview> {
     let path = catalog_cache_path();
     let Ok(text) = std::fs::read_to_string(&path) else {
         return HashMap::new();
@@ -36,7 +44,23 @@ pub fn preview_fotmob_matches(clubs: &[pes6_save::Pes6Club]) -> HashMap<usize, (
     };
     match_clubs(clubs, &catalog)
         .into_iter()
-        .map(|m| (m.pes6_club.index, (m.fotmob_id, m.fotmob_name)))
+        .map(|m| {
+            let needs_review = m.needs_review();
+            let reason = match m.match_kind {
+                ClubMatchKind::Exact => "coincidencia exacta".to_owned(),
+                ClubMatchKind::Normalized => "normalización de nombre / alias".to_owned(),
+                ClubMatchKind::Fuzzy => format!("búsqueda aproximada ({:.0}%)", m.score),
+            };
+            (
+                m.pes6_club.index,
+                FotmobMatchPreview {
+                    fotmob_id: m.fotmob_id,
+                    fotmob_name: m.fotmob_name,
+                    needs_review,
+                    reason,
+                },
+            )
+        })
         .collect()
 }
 
@@ -268,6 +292,7 @@ pub async fn run_update(
                         fotmob_id: fm_id,
                         fotmob_name: club.name.clone(),
                         score: 100.0,
+                        match_kind: ClubMatchKind::Exact,
                     });
                 }
             }

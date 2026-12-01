@@ -125,10 +125,14 @@ fn main() -> Result<()> {
             for league in of.club_leagues() {
                 println!("\n=== {} ({} clubes) ===", league.name, league.clubs.len());
                 for item in league.clubs {
-                    let badge = if fm_matches.contains_key(&item.club.index) {
-                        "✓ FotMob"
+                    let badge = if let Some(m) = fm_matches.get(&item.club.index) {
+                        if m.needs_review {
+                            format!("⚠ Revisar FotMob #{} ({})", m.fotmob_id, m.fotmob_name)
+                        } else {
+                            format!("✓ FotMob #{}", m.fotmob_id)
+                        }
                     } else {
-                        "⚠ Sin FotMob"
+                        "⚠ Sin FotMob".to_owned()
                     };
                     println!(
                         "  [{:03}] {:<32} ({:<3}) — {:>2} jug.  [{}]",
