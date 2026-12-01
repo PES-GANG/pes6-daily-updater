@@ -38,6 +38,10 @@ pub fn normalize_club_slots(data: &mut [u8], club_idx: usize) {
         return;
     }
     let form_sq = club_form_squad(club_idx);
+    // Fast path: already identity-mapped (0..32)
+    if (0..CLUB_SQUAD_SIZE).all(|i| usize::from(formation::get_slot(data, form_sq, i)) == i) {
+        return;
+    }
     let slot_base = club_slot_base(club_idx);
     let num_base = club_num_base(club_idx);
 

@@ -202,11 +202,12 @@ pub fn match_clubs(clubs: &[Pes6Club], catalog: &[TeamEntry]) -> Vec<MatchedClub
     matched
 }
 
-/// Pre-indexed player table for O(1) exact/surname lookup + fuzzy fallback across all PES 6 players.
+/// Pre-indexed player table for O(1) exact/surname lookup + prefix-bucketed fuzzy fallback.
 pub struct PlayerIndex {
     pub players: Vec<IndexedPlayer>,
     by_exact: HashMap<String, Vec<usize>>,
     by_surname: HashMap<String, Vec<usize>>,
+    by_prefix: HashMap<String, Vec<usize>>,
 }
 
 pub struct IndexedPlayer {
@@ -243,16 +244,22 @@ impl PlayerIndex {
 
         let mut by_exact: HashMap<String, Vec<usize>> = HashMap::with_capacity(indexed.len());
         let mut by_surname: HashMap<String, Vec<usize>> = HashMap::with_capacity(indexed.len());
+        let mut by_prefix: HashMap<String, Vec<usize>> = HashMap::with_capacity(indexed.len());
         for (idx, item) in indexed.iter().enumerate() {
             by_exact.entry(item.folded_name.clone()).or_default().push(idx);
             if !item.surname.is_empty() {
                 by_surname.entry(item.surname.clone()).or_default().push(idx);
+                let pfx: String = item.surname.chars().take(3).collect();
+                if pfx.len() >= 2 {
+                    by_prefix.entry(pfx).or_default().push(idx);
+                }
             }
         }
         Self {
             players: indexed,
             by_exact,
             by_surname,
+            by_prefix,
         }
     }
 
@@ -392,31 +399,35 @@ impl PlayerIndex {
             return best.map(|(id, _)| id);
         }
 
-        // 2. Fuzzy fallback only when fast buckets yielded no confident match
+        // 2. Prefix-bucketed fuzzy fallback (~20-50 candidates instead of scanning all 5,000 players)
         let _ = fast_checked;
         let target_len = target_folded.len();
-        for item in &self.players {
-            if already_claimed.contains(&item.player.id) {
-                continue;
-            }
-            if item.folded_name.len().abs_diff(target_len) > 8 {
-                continue;
-            }
-            if let Some(score) = Self::score_candidate(
-                item,
-                &target_folded,
-                &tokens,
-                target_first,
-                target_surname,
-                target_initial,
-                target_is_initial,
-                target_nat,
-                target_pos,
-                member,
-                target_club_idx,
-            ) {
-                if best.is_none_or(|(_, prev)| score > prev) {
-                    best = Some((item.player.id, score));
+        let surname_pfx: String = target_surname.chars().take(3).collect();
+        if let Some(candidates) = self.by_prefix.get(&surname_pfx) {
+            for &idx in candidates {
+                let item = &self.players[idx];
+                if already_claimed.contains(&item.player.id) {
+                    continue;
+                }
+                if item.folded_name.len().abs_diff(target_len) > 8 {
+                    continue;
+                }
+                if let Some(score) = Self::score_candidate(
+                    item,
+                    &target_folded,
+                    &tokens,
+                    target_first,
+                    target_surname,
+                    target_initial,
+                    target_is_initial,
+                    target_nat,
+                    target_pos,
+                    member,
+                    target_club_idx,
+                ) {
+                    if best.is_none_or(|(_, prev)| score > prev) {
+                        best = Some((item.player.id, score));
+                    }
                 }
             }
         }

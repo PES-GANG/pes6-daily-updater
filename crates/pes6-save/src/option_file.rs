@@ -217,6 +217,64 @@ impl OptionFile {
         None
     }
 
+    /// Precompute all currently free/recyclable player slot IDs in priority order:
+    /// 1. Unnamed/unused slots in `4784..=4999` and `32768..32952`.
+    /// 2. Unattached overflow/edit slots in `4784..=4999` and `32768..32952`.
+    /// 3. Unattached Free Agent slots in `1473..4414`.
+    pub fn collect_free_player_slots(&self) -> std::collections::VecDeque<u16> {
+        let mut busy = self.registered_club_players();
+        busy.extend(self.registered_national_players());
+
+        let mut pass1 = Vec::new();
+        let mut pass2 = Vec::new();
+        for id in (PLAYER_FIRST_UNUSED..=PLAYER_TOTAL_STD)
+            .chain(PLAYER_FIRST_EDIT..PLAYER_LAST_EDIT_EXCL)
+        {
+            if busy.contains(&id) {
+                continue;
+            }
+            if Pes6Player::read(&self.data, id).is_some_and(|p| p.is_unused_slot()) {
+                pass1.push(id);
+            } else {
+                pass2.push(id);
+            }
+        }
+        let mut out = std::collections::VecDeque::with_capacity(pass1.len() + pass2.len() + 512);
+        out.extend(pass1);
+        out.extend(pass2);
+        for id in 1473..4414u16 {
+            if !busy.contains(&id) {
+                out.push_back(id);
+            }
+        }
+        out
+    }
+
+    /// Populate a specific pre-allocated free slot ID with a new player (`O(1)`).
+    pub fn create_player_in_slot(&mut self, id: u16, spec: &NewPlayerSpec) -> bool {
+        initialize_new_player(&mut self.data, id, spec)
+    }
+
+    /// Transfer `player_id` to `to_club` when `prev_club` is already known (`O(1)`).
+    pub fn transfer_player_from(
+        &mut self,
+        player_id: u16,
+        prev_club: Option<usize>,
+        to_club: usize,
+        preferred_shirt: Option<u8>,
+    ) -> bool {
+        if let Some(prev) = prev_club {
+            if prev == to_club {
+                if let Some(shirt) = preferred_shirt {
+                    squad::set_player_shirt_number(&mut self.data, to_club, player_id, shirt);
+                }
+                return true;
+            }
+            squad::remove_player_from_club(&mut self.data, prev, player_id);
+        }
+        squad::add_player_to_club(&mut self.data, to_club, player_id, preferred_shirt)
+    }
+
     /// Create a new player in a free slot and return their assigned player ID.
     pub fn create_player(&mut self, spec: &NewPlayerSpec) -> Option<u16> {
         self.create_player_excluding(spec, &HashSet::new())

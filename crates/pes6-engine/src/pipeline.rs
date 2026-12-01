@@ -606,9 +606,10 @@ pub async fn run_update(
     }
     let player_index = PlayerIndex::build(of.players(), &player_clubs);
 
-    // 5. Apply updates per club
+    // 5. Apply updates per club (using O(1) free-slot queue and O(1) player_clubs map)
     let total_snaps = scrape.squad_snapshots.len();
     let mut claimed_players: HashSet<u16> = HashSet::new();
+    let mut free_slots = of.collect_free_player_slots();
     let mut club_average_overall: HashMap<usize, u8> = HashMap::new();
 
     // Precompute average overall rating per club so newly created players match their club's tier
@@ -757,9 +758,17 @@ pub async fn run_update(
                     extra_positions: extra_pos,
                     target_overall: target_ov,
                 };
-                if let Some(new_id) = of.create_player_excluding(&spec, &claimed_players) {
+                let next_free = loop {
+                    match free_slots.pop_front() {
+                        Some(id) if !claimed_players.contains(&id) => break Some(id),
+                        Some(_) => continue,
+                        None => break None,
+                    }
+                };
+                if let Some(new_id) = next_free.filter(|&id| of.create_player_in_slot(id, &spec)) {
                     claimed_players.insert(new_id);
                     matched_real_ids.insert(new_id);
+                    player_clubs.remove(&new_id);
                     target_member_ids.push((new_id, shirt, member.player_name.clone()));
                     report.players_created.push(format!(
                         "{} -> slot ID {} ({pes6_club_name}, {}, OVR ~{target_ov})",
@@ -811,6 +820,7 @@ pub async fn run_update(
                         .map(|p| p.name)
                         .unwrap_or_else(|| format!("ID {pid}"));
                     if of.release_player(club_idx, pid) {
+                        player_clubs.remove(&pid);
                         report
                             .transfers_applied
                             .push(format!("{pname}: {pes6_club_name} -> Free Agent"));
@@ -818,14 +828,15 @@ pub async fn run_update(
                 }
             }
 
-            // Add incoming players
+            // Add incoming players (O(1) using tracked player_clubs map)
             for &(pid, shirt, ref display_name) in &target_member_ids {
-                let prev_club = of.find_player_club(pid);
+                let prev_club = player_clubs.get(&pid).copied();
                 if prev_club != Some(club_idx) {
                     let from_name = prev_club
                         .and_then(|c| clubs.get(c).map(|cl| cl.name.as_str()))
                         .unwrap_or("Free Agent");
-                    if of.transfer_player(pid, club_idx, shirt) {
+                    if of.transfer_player_from(pid, prev_club, club_idx, shirt) {
+                        player_clubs.insert(pid, club_idx);
                         report.transfers_applied.push(format!(
                             "{display_name}: {from_name} -> {pes6_club_name}"
                         ));
