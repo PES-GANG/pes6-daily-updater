@@ -17,6 +17,11 @@ enum Screen {
     Running {
         progress: Arc<Mutex<ProgressEvent>>,
         result: Arc<Mutex<Option<Result<RunReport, String>>>>,
+        single_preview_club: Option<usize>,
+    },
+    ClubPreview {
+        club_idx: usize,
+        report: RunReport,
     },
     Result(RunReport),
     Error(String),
@@ -158,12 +163,22 @@ impl Pes6App {
     }
 
     fn start_run(&mut self, preview: bool) {
+        self.start_run_for(preview, None);
+    }
+
+    fn start_club_preview(&mut self, club_idx: usize) {
+        self.start_run_for(true, Some(club_idx));
+    }
+
+    fn start_run_for(&mut self, preview: bool, single_club: Option<usize>) {
         self.options.save_path = PathBuf::from(self.save_input.trim());
         self.options.preview = preview;
         if self.full_update {
             self.options.set_full(true);
         }
-        self.options.selected_clubs = if self.all_clubs {
+        self.options.selected_clubs = if let Some(cid) = single_club {
+            Some(vec![cid])
+        } else if self.all_clubs {
             None
         } else {
             let mut ids: Vec<usize> = self.selected_club_ids.iter().copied().collect();
@@ -184,8 +199,16 @@ impl Pes6App {
         self.options.enable_espn = self.settings.enable_espn;
 
         let progress = Arc::new(Mutex::new(ProgressEvent {
-            stage: "Iniciando".to_owned(),
-            detail: "Preparando actualización...".to_owned(),
+            stage: if single_club.is_some() && preview {
+                "Cargando vista previa".to_owned()
+            } else {
+                "Iniciando".to_owned()
+            },
+            detail: if single_club.is_some() && preview {
+                "Descargando datos en vivo y armando plantilla PES 6...".to_owned()
+            } else {
+                "Preparando actualización...".to_owned()
+            },
             current: 0,
             total: 1,
         }));
@@ -210,7 +233,11 @@ impl Pes6App {
             }
         });
 
-        self.screen = Screen::Running { progress, result };
+        self.screen = Screen::Running {
+            progress,
+            result,
+            single_preview_club: if preview { single_club } else { None },
+        };
     }
 
     fn effective_fotmob_id(
@@ -240,7 +267,8 @@ impl Pes6App {
         fm_map: &HashMap<usize, FotmobMatchPreview>,
         input_width: f32,
         hint_text: &str,
-    ) {
+    ) -> Option<usize> {
+        let mut preview_requested = None;
         let key = club_name.trim().to_lowercase();
         let manual_id = self
             .custom_inputs
@@ -261,8 +289,9 @@ impl Pes6App {
             }
             if ui
                 .small_button(
-                    egui::RichText::new("✕")
+                    egui::RichText::new("X")
                         .small()
+                        .strong()
                         .color(egui::Color32::from_rgb(235, 110, 110)),
                 )
                 .on_hover_text("Eliminar ID manual")
@@ -300,8 +329,9 @@ impl Pes6App {
             }
             if ui
                 .small_button(
-                    egui::RichText::new("✕")
+                    egui::RichText::new("X")
                         .small()
+                        .strong()
                         .color(egui::Color32::from_rgb(235, 110, 110)),
                 )
                 .on_hover_text("Desvincular conexión de FotMob (si el club está mal asignado)")
@@ -338,7 +368,19 @@ impl Pes6App {
                     save_manual_fotmob_ids(&self.saved_manual_ids);
                 }
             }
+            if ui
+                .small_button(
+                    egui::RichText::new("Preview")
+                        .small()
+                        .color(egui::Color32::from_rgb(175, 215, 255)),
+                )
+                .on_hover_text("Ver cómo va a quedar este equipo en PES 6 (sin guardar)")
+                .clicked()
+            {
+                preview_requested = Some(id);
+            }
         }
+        preview_requested
     }
 }
 
@@ -356,14 +398,29 @@ impl eframe::App for Pes6App {
             ui.separator();
 
             // Check if background run completed
-            let finished = if let Screen::Running { result, .. } = &self.screen {
-                result.lock().ok().and_then(|mut g| g.take())
+            let finished = if let Screen::Running {
+                result,
+                single_preview_club,
+                ..
+            } = &self.screen
+            {
+                result
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take())
+                    .map(|outcome| (outcome, *single_preview_club))
             } else {
                 None
             };
-            if let Some(outcome) = finished {
+            if let Some((outcome, single_preview_club)) = finished {
                 match outcome {
-                    Ok(report) => self.screen = Screen::Result(report),
+                    Ok(report) => {
+                        if let Some(club_idx) = single_preview_club {
+                            self.screen = Screen::ClubPreview { club_idx, report };
+                        } else {
+                            self.screen = Screen::Result(report);
+                        }
+                    }
                     Err(err) => self.screen = Screen::Error(err),
                 }
             }
@@ -570,6 +627,7 @@ impl eframe::App for Pes6App {
                                 );
                             });
 
+                            let mut preview_club_req: Option<usize> = None;
                             let query = self.club_search.trim().to_lowercase();
                             ui.add_space(4.0);
                             egui::ScrollArea::vertical()
@@ -607,15 +665,17 @@ impl eframe::App for Pes6App {
                                                         self.selected_club_ids.remove(&id);
                                                     }
                                                 }
-                                                self.render_club_fotmob_controls(
+                                                if let Some(cid) = self.render_club_fotmob_controls(
                                                     ui,
                                                     id,
                                                     &item.club.name,
                                                     item.player_count,
                                                     &fm_map,
-                                                    140.0,
+                                                    135.0,
                                                     "ID FotMob o link...",
-                                                );
+                                                ) {
+                                                    preview_club_req = Some(cid);
+                                                }
                                             });
                                         }
                                     }
@@ -694,7 +754,7 @@ impl eframe::App for Pes6App {
                                                         if ui
                                                             .small_button(
                                                                 egui::RichText::new(format!(
-                                                                    "🔗 Abrir FotMob ({})",
+                                                                    "Abrir FotMob ({})",
                                                                     league_fm_ids.len()
                                                                 ))
                                                                 .color(egui::Color32::from_rgb(
@@ -735,21 +795,29 @@ impl eframe::App for Pes6App {
                                                                 self.selected_club_ids.remove(&id);
                                                             }
                                                         }
-                                                        self.render_club_fotmob_controls(
-                                                            ui,
-                                                            id,
-                                                            &item.club.name,
-                                                            item.player_count,
-                                                            &fm_map,
-                                                            155.0,
-                                                            "ID FotMob o URL...",
-                                                        );
+                                                        if let Some(cid) =
+                                                            self.render_club_fotmob_controls(
+                                                                ui,
+                                                                id,
+                                                                &item.club.name,
+                                                                item.player_count,
+                                                                &fm_map,
+                                                                145.0,
+                                                                "ID FotMob o URL...",
+                                                            )
+                                                        {
+                                                            preview_club_req = Some(cid);
+                                                        }
                                                     });
                                                 }
                                             });
                                         }
                                     }
                                 });
+                            if let Some(cid) = preview_club_req {
+                                self.start_club_preview(cid);
+                                return;
+                            }
                         }
                     }
 
@@ -830,6 +898,252 @@ impl eframe::App for Pes6App {
                     ui.add(egui::ProgressBar::new(frac).show_percentage().animate(true));
                     ui.add_space(8.0);
                     ui.label(&ev.detail);
+                }
+
+                Screen::ClubPreview { club_idx, report } => {
+                    let club_idx = *club_idx;
+                    let report = report.clone();
+                    let snap = report.club_previews.first().cloned();
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let title = snap
+                            .as_ref()
+                            .map(|s| format!("Vista previa PES 6 — {}", s.club_name))
+                            .unwrap_or_else(|| format!("Vista previa PES 6 — Club #{club_idx}"));
+                        ui.heading(
+                            egui::RichText::new(title).color(egui::Color32::from_rgb(120, 205, 255)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Volver").clicked() {
+                                self.screen = Screen::Setup;
+                                return;
+                            }
+                            if ui
+                                .button(
+                                    egui::RichText::new("Guardar este equipo")
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(100, 220, 130)),
+                                )
+                                .clicked()
+                            {
+                                self.start_run_for(false, Some(club_idx));
+                                return;
+                            }
+                        });
+                    });
+
+                    if let Some(snap) = snap {
+                        let form_txt = snap
+                            .formation
+                            .as_deref()
+                            .unwrap_or("Formación actual del OF");
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Fuente: {}  |  Formación: {}  |  Traspasos: {}  |  Creados: {}  |  Dorsales: {}  |  Stats: {}",
+                                snap.source,
+                                form_txt,
+                                report.transfers_applied.len(),
+                                report.players_created.len(),
+                                report.shirts_updated,
+                                report.stats_updated.len(),
+                            ))
+                            .small(),
+                        );
+                        ui.add_space(6.0);
+
+                        ui.columns(2, |cols| {
+                            // Left column: 2D PES 6 Pitch (Cancha)
+                            cols[0].label(egui::RichText::new("Once titular en cancha (PES 6)").strong());
+                            let pitch_size = egui::vec2(cols[0].available_width().min(370.0), 430.0);
+                            let (rect, _resp) = cols[0].allocate_exact_size(
+                                pitch_size,
+                                egui::Sense::hover(),
+                            );
+                            let painter = cols[0].painter();
+
+                            // Grass background + alternating stripes
+                            painter.rect_filled(rect, 6.0, egui::Color32::from_rgb(28, 108, 52));
+                            let stripe_h = rect.height() / 8.0;
+                            for s in 0..8 {
+                                if s % 2 == 1 {
+                                    let r = egui::Rect::from_min_max(
+                                        egui::pos2(rect.left(), rect.top() + s as f32 * stripe_h),
+                                        egui::pos2(rect.right(), rect.top() + (s + 1) as f32 * stripe_h),
+                                    );
+                                    painter.rect_filled(r, 0.0, egui::Color32::from_rgb(33, 120, 58));
+                                }
+                            }
+                            let line_stroke = egui::Stroke::new(
+                                1.5,
+                                egui::Color32::from_rgba_unmultiplied(235, 245, 235, 170),
+                            );
+                            let inner = rect.shrink(10.0);
+                            painter.rect_stroke(inner, 2.0, line_stroke, egui::StrokeKind::Inside);
+                            // Halfway line & center circle
+                            let mid_y = inner.center().y;
+                            painter.line_segment(
+                                [egui::pos2(inner.left(), mid_y), egui::pos2(inner.right(), mid_y)],
+                                line_stroke,
+                            );
+                            painter.circle_stroke(inner.center(), inner.width() * 0.14, line_stroke);
+                            // Top & bottom penalty boxes
+                            let box_w = inner.width() * 0.56;
+                            let box_h = inner.height() * 0.15;
+                            painter.rect_stroke(
+                                egui::Rect::from_min_size(
+                                    egui::pos2(inner.center().x - box_w * 0.5, inner.top()),
+                                    egui::vec2(box_w, box_h),
+                                ),
+                                0.0,
+                                line_stroke,
+                                egui::StrokeKind::Inside,
+                            );
+                            painter.rect_stroke(
+                                egui::Rect::from_min_size(
+                                    egui::pos2(inner.center().x - box_w * 0.5, inner.bottom() - box_h),
+                                    egui::vec2(box_w, box_h),
+                                ),
+                                0.0,
+                                line_stroke,
+                                egui::StrokeKind::Inside,
+                            );
+
+                            // Plot 11 starters using Konami coordinates (x: 4..44 bottom->top, y: 16..88 left->right)
+                            for p in snap.slots.iter().filter(|s| s.slot_index < 11) {
+                                let nx = ((f32::from(p.pitch_y) - 10.0) / 84.0).clamp(0.08, 0.92);
+                                let ny = (1.0 - (f32::from(p.pitch_x) - 2.0) / 44.0).clamp(0.08, 0.93);
+                                let pos = egui::pos2(
+                                    inner.left() + nx * inner.width(),
+                                    inner.top() + ny * inner.height(),
+                                );
+                                let dot_color = match p.form_role.as_str() {
+                                    "GK" => egui::Color32::from_rgb(235, 190, 45),
+                                    "CB" | "CWP" | "SB" | "WB" => egui::Color32::from_rgb(65, 150, 240),
+                                    "DMF" | "CMF" | "SMF" | "AMF" => egui::Color32::from_rgb(75, 205, 120),
+                                    _ => egui::Color32::from_rgb(235, 85, 85),
+                                };
+                                painter.circle_filled(pos, 11.5, dot_color);
+                                painter.circle_stroke(
+                                    pos,
+                                    11.5,
+                                    egui::Stroke::new(
+                                        if p.is_captain { 2.2 } else { 1.2 },
+                                        if p.is_captain {
+                                            egui::Color32::from_rgb(255, 235, 90)
+                                        } else {
+                                            egui::Color32::WHITE
+                                        },
+                                    ),
+                                );
+                                let num_str = if p.shirt_number > 0 {
+                                    p.shirt_number.to_string()
+                                } else {
+                                    "-".to_owned()
+                                };
+                                painter.text(
+                                    pos,
+                                    egui::Align2::CENTER_CENTER,
+                                    num_str,
+                                    egui::FontId::proportional(10.5),
+                                    egui::Color32::from_rgb(15, 20, 25),
+                                );
+                                let cap_tag = if p.is_captain { " (C)" } else { "" };
+                                let label_txt = format!("{} {}{}", p.form_role, p.name, cap_tag);
+                                let label_pos = egui::pos2(pos.x, pos.y + 16.0);
+                                painter.text(
+                                    egui::pos2(label_pos.x + 1.0, label_pos.y + 1.0),
+                                    egui::Align2::CENTER_TOP,
+                                    &label_txt,
+                                    egui::FontId::proportional(10.0),
+                                    egui::Color32::from_rgba_unmultiplied(0, 0, 0, 210),
+                                );
+                                painter.text(
+                                    label_pos,
+                                    egui::Align2::CENTER_TOP,
+                                    label_txt,
+                                    egui::FontId::proportional(10.0),
+                                    egui::Color32::WHITE,
+                                );
+                            }
+
+                            // Right column: Full PES 6 Squad (Titulares + Suplentes)
+                            cols[1].label(
+                                egui::RichText::new(format!(
+                                    "Plantel completo ({} jugadores)",
+                                    snap.slots.len()
+                                ))
+                                .strong(),
+                            );
+                            egui::ScrollArea::vertical()
+                                .id_salt("club_preview_squad")
+                                .max_height(430.0)
+                                .show(&mut cols[1], |ui| {
+                                    ui.label(
+                                        egui::RichText::new("Titulares (1-11)")
+                                            .small()
+                                            .strong()
+                                            .color(egui::Color32::from_rgb(100, 210, 120)),
+                                    );
+                                    for p in snap.slots.iter().filter(|s| s.slot_index < 11) {
+                                        let num = if p.shirt_number > 0 {
+                                            format!("#{:>2}", p.shirt_number)
+                                        } else {
+                                            " --".to_owned()
+                                        };
+                                        let cap = if p.is_captain { " (C)" } else { "" };
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{num}  {:<3}  {:<16}  {}a  OVR {:>2}{cap}",
+                                                p.form_role, p.name, p.age, p.overall
+                                            ))
+                                            .monospace()
+                                            .small(),
+                                        );
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.label(
+                                        egui::RichText::new("Suplentes / Reservas (12-32)")
+                                            .small()
+                                            .strong()
+                                            .color(egui::Color32::from_rgb(175, 200, 230)),
+                                    );
+                                    for p in snap.slots.iter().filter(|s| s.slot_index >= 11) {
+                                        let num = if p.shirt_number > 0 {
+                                            format!("#{:>2}", p.shirt_number)
+                                        } else {
+                                            " --".to_owned()
+                                        };
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{num}  {:<3}  {:<16}  {}a  OVR {:>2}",
+                                                p.reg_pos, p.name, p.age, p.overall
+                                            ))
+                                            .monospace()
+                                            .small(),
+                                        );
+                                    }
+                                });
+                        });
+
+                        ui.add_space(6.0);
+                        egui::CollapsingHeader::new("Ver detalle de cambios aplicados")
+                            .id_salt("club_preview_changes_log")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                let txt = report.render_text();
+                                egui::ScrollArea::vertical()
+                                    .max_height(140.0)
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::TextEdit::multiline(&mut txt.as_str())
+                                                .font(egui::TextStyle::Monospace)
+                                                .desired_width(f32::INFINITY),
+                                        );
+                                    });
+                            });
+                    }
                 }
 
                 Screen::Result(report) => {
@@ -918,8 +1232,8 @@ impl eframe::App for Pes6App {
 pub fn launch_gui(initial_save: Option<PathBuf>) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([740.0, 660.0])
-            .with_min_inner_size([600.0, 500.0]),
+            .with_inner_size([820.0, 680.0])
+            .with_min_inner_size([660.0, 540.0]),
         ..Default::default()
     };
     eframe::run_native(

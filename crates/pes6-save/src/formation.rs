@@ -40,6 +40,14 @@ pub fn set_pos(data: &mut [u8], squad: usize, abc: usize, i: usize, pos_code: u8
     data[FORM_START_ADDR + 138 + FORM_SQUAD_SIZE * squad + abc * FORM_ABC_SIZE + i] = pos_code;
 }
 
+pub fn get_xy(data: &[u8], squad: usize, abc: usize, i: usize) -> (u8, u8) {
+    if i == 0 || i > 10 {
+        return (4, 52);
+    }
+    let base = FORM_START_ADDR + 118 + FORM_SQUAD_SIZE * squad + abc * FORM_ABC_SIZE + 2 * (i - 1);
+    (data[base], data[base + 1])
+}
+
 pub fn set_xy(data: &mut [u8], squad: usize, abc: usize, i: usize, x: u8, y: u8) {
     if i == 0 || i > 10 {
         return;

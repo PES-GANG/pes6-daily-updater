@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::club::{CLUB_TOTAL, Pes6Club, read_all_clubs};
@@ -11,10 +12,27 @@ use crate::crypto::{decrypt_pc_option_file, encrypt_pc_option_file, verify_check
 use crate::formation;
 use crate::player::{
     NewPlayerSpec, PLAYER_FIRST_EDIT, PLAYER_FIRST_UNUSED, PLAYER_LAST_EDIT_EXCL,
-    PLAYER_TOTAL_STD, Pes6Player, PlayerBioUpdate, StatsAdjustment, adjust_player_stats,
-    all_player_ids, initialize_new_player, player_address, update_player_bio,
+    PLAYER_TOTAL_STD, Pes6Player, Pes6Position, PlayerBioUpdate, StatsAdjustment,
+    adjust_player_stats, all_player_ids, compute_overall, initialize_new_player, player_address,
+    update_player_bio,
 };
 use crate::squad::{self, SquadEntry};
+
+/// Snapshot of a single player slot in a PES 6 club lineup/squad for visual preview.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Pes6ClubSlotPreview {
+    pub slot_index: usize,
+    pub player_id: u16,
+    pub name: String,
+    pub shirt_number: u8,
+    pub age: u8,
+    pub overall: u8,
+    pub reg_pos: String,
+    pub form_role: String,
+    pub pitch_x: u8,
+    pub pitch_y: u8,
+    pub is_captain: bool,
+}
 
 #[derive(Debug, Error)]
 pub enum SaveError {
@@ -355,5 +373,78 @@ impl OptionFile {
             preferred_captain,
             preferred_starters,
         )
+    }
+
+    /// Build a visual preview snapshot of how a club's Starting XI, bench, formation coordinates,
+    /// shirt numbers, and captain currently look in this Option File.
+    pub fn club_lineup_preview(&self, club_idx: usize) -> Vec<Pes6ClubSlotPreview> {
+        if club_idx >= CLUB_TOTAL {
+            return Vec::new();
+        }
+        let pos_label = |p: Pes6Position| -> &'static str {
+            match p {
+                Pes6Position::Gk => "GK",
+                Pes6Position::Cwp => "CWP",
+                Pes6Position::Cb => "CB",
+                Pes6Position::Sb => "SB",
+                Pes6Position::Dm => "DMF",
+                Pes6Position::Wb => "WB",
+                Pes6Position::Cm => "CMF",
+                Pes6Position::Sm => "SMF",
+                Pes6Position::Am => "AMF",
+                Pes6Position::Wg => "WF",
+                Pes6Position::Ss => "SS",
+                Pes6Position::Cf => "CF",
+            }
+        };
+
+        let form_squad = squad::club_form_squad(club_idx);
+        let slot_base = squad::club_slot_base(club_idx);
+        let num_base = squad::club_num_base(club_idx);
+        let captain_slot = formation::get_job(&self.data, form_squad, formation::JOB_CAPTAIN);
+
+        let mut out = Vec::new();
+        for i in 0..squad::CLUB_SQUAD_SIZE {
+            let mapped = formation::get_slot(&self.data, form_squad, i) as usize;
+            let raw_slot = if mapped < squad::CLUB_SQUAD_SIZE {
+                mapped
+            } else {
+                i
+            };
+            let a = slot_base + raw_slot * 2;
+            let pid = u16::from_le_bytes([self.data[a], self.data[a + 1]]);
+            if pid == 0 {
+                continue;
+            }
+            let raw_num = self.data[num_base + raw_slot];
+            let shirt_number = if raw_num < 99 { raw_num + 1 } else { 0 };
+            let Some(player) = Pes6Player::read(&self.data, pid) else {
+                continue;
+            };
+            let overall = compute_overall(&self.data, pid, player.reg_pos);
+            let reg_pos = pos_label(player.reg_pos).to_owned();
+            let (form_role, pitch_x, pitch_y) = if i < 11 {
+                let code = formation::get_pos(&self.data, form_squad, 0, i);
+                let role = pos_label(formation::form_pos_to_pes6(code)).to_owned();
+                let (x, y) = formation::get_xy(&self.data, form_squad, 0, i);
+                (role, x, y)
+            } else {
+                (String::new(), 0, 0)
+            };
+            out.push(Pes6ClubSlotPreview {
+                slot_index: i,
+                player_id: pid,
+                name: player.name,
+                shirt_number,
+                age: player.age,
+                overall,
+                reg_pos,
+                form_role,
+                pitch_x,
+                pitch_y,
+                is_captain: i < 11 && (i as u8) == captain_slot,
+            });
+        }
+        out
     }
 }

@@ -84,6 +84,15 @@ pub struct ProgressEvent {
     pub total: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClubPreviewSnapshot {
+    pub club_index: usize,
+    pub club_name: String,
+    pub formation: Option<String>,
+    pub source: String,
+    pub slots: Vec<pes6_save::Pes6ClubSlotPreview>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunReport {
     pub preview: bool,
@@ -105,6 +114,8 @@ pub struct RunReport {
     pub lineups_optimized: usize,
     pub skipped_items: Vec<String>,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub club_previews: Vec<ClubPreviewSnapshot>,
 }
 
 impl RunReport {

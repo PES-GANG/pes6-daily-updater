@@ -778,6 +778,42 @@ pub async fn run_update(
                 }
             }
         }
+
+        let source_label = if snap.source_url.contains("fotmob.com") {
+            "FotMob".to_owned()
+        } else if snap.source_url.contains("api-sports.io") {
+            "API-Football".to_owned()
+        } else if snap.source_url.contains("espn.com") {
+            "ESPN".to_owned()
+        } else {
+            snap.source_url.clone()
+        };
+        report.club_previews.push(crate::config::ClubPreviewSnapshot {
+            club_index: club_idx,
+            club_name: pes6_club_name.clone(),
+            formation: snap.formation.clone(),
+            source: source_label,
+            slots: of.club_lineup_preview(club_idx),
+        });
+    }
+
+    // If the user previewed a single club that had no live data source, still return its current PES 6 state
+    if report.club_previews.is_empty()
+        && let Some(ref sel) = options.selected_clubs
+        && sel.len() == 1
+    {
+        let cid = sel[0];
+        let cname = clubs
+            .get(cid)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| format!("Club #{cid}"));
+        report.club_previews.push(crate::config::ClubPreviewSnapshot {
+            club_index: cid,
+            club_name: cname,
+            formation: None,
+            source: "Sin cambios (sin fuente en vivo)".to_owned(),
+            slots: of.club_lineup_preview(cid),
+        });
     }
 
     // 6. Post-update validation & save
