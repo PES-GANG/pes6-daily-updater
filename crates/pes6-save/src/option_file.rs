@@ -178,8 +178,13 @@ impl OptionFile {
     /// 2. Any unattached slot in `4784..=4999` or `32768..32952` (not in any club or national team).
     /// 3. Any unattached club-range Free Agent (`1473..4414`, not in any club or national team).
     pub fn find_free_player_slot(&self) -> Option<u16> {
+        self.find_free_player_slot_excluding(&HashSet::new())
+    }
+
+    pub fn find_free_player_slot_excluding(&self, exclude: &HashSet<u16>) -> Option<u16> {
         let mut busy = self.registered_club_players();
         busy.extend(self.registered_national_players());
+        busy.extend(exclude.iter().copied());
 
         let overflow = (PLAYER_FIRST_UNUSED..=PLAYER_TOTAL_STD)
             .chain(PLAYER_FIRST_EDIT..PLAYER_LAST_EDIT_EXCL);
@@ -214,7 +219,16 @@ impl OptionFile {
 
     /// Create a new player in a free slot and return their assigned player ID.
     pub fn create_player(&mut self, spec: &NewPlayerSpec) -> Option<u16> {
-        let id = self.find_free_player_slot()?;
+        self.create_player_excluding(spec, &HashSet::new())
+    }
+
+    /// Create a new player in a free slot while skipping any IDs in `exclude`.
+    pub fn create_player_excluding(
+        &mut self,
+        spec: &NewPlayerSpec,
+        exclude: &HashSet<u16>,
+    ) -> Option<u16> {
+        let id = self.find_free_player_slot_excluding(exclude)?;
         if initialize_new_player(&mut self.data, id, spec) {
             Some(id)
         } else {

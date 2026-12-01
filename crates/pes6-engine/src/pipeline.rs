@@ -447,7 +447,7 @@ pub async fn run_update(
                     extra_positions: Vec::new(),
                     target_overall: target_ov,
                 };
-                if let Some(new_id) = of.create_player(&spec) {
+                if let Some(new_id) = of.create_player_excluding(&spec, &claimed_players) {
                     claimed_players.insert(new_id);
                     matched_real_ids.insert(new_id);
                     target_member_ids.push((new_id, shirt, member.player_name.clone()));
