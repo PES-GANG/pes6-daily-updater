@@ -300,10 +300,30 @@ pub async fn run_update(
         all_matched.sort_by_key(|m| m.pes6_club.index);
     }
 
+    // Load user-imported SofaScore snapshots (take priority for those clubs, no network call needed)
+    let sofa_imports = crate::sofascore::load_sofascore_imports();
+    let mut sofa_selected: Vec<(usize, String, crate::sofascore::SofaScoreClubImport)> = Vec::new();
+    let mut sofa_indices: HashSet<usize> = HashSet::new();
+    for c in &clubs {
+        let allowed = match &options.selected_clubs {
+            Some(sel) => sel.contains(&c.index),
+            None => true,
+        };
+        if !allowed {
+            continue;
+        }
+        let key = c.name.trim().to_lowercase();
+        if let Some(imp) = sofa_imports.get(&key) {
+            sofa_indices.insert(c.index);
+            sofa_selected.push((c.index, c.name.clone(), imp.clone()));
+        }
+    }
+
     let all_matched_indices: HashSet<usize> =
         all_matched.iter().map(|m| m.pes6_club.index).collect();
 
     let mut matched = all_matched;
+    matched.retain(|m| !sofa_indices.contains(&m.pes6_club.index));
     if let Some(ref allowed) = options.selected_clubs {
         let allowed_set: HashSet<usize> = allowed.iter().copied().collect();
         matched.retain(|m| allowed_set.contains(&m.pes6_club.index));
@@ -321,7 +341,10 @@ pub async fn run_update(
                 let active = !c.name.trim().is_empty()
                     && !c.name.starts_with("Edited ")
                     && !c.name.starts_with("Team ");
-                if !active || all_matched_indices.contains(&c.index) {
+                if !active
+                    || all_matched_indices.contains(&c.index)
+                    || sofa_indices.contains(&c.index)
+                {
                     return false;
                 }
                 match &options.selected_clubs {
@@ -337,7 +360,7 @@ pub async fn run_update(
         unmatched_clubs.truncate(limit.saturating_sub(matched.len()));
     }
 
-    report.matched_clubs = matched.len();
+    report.matched_clubs = matched.len() + sofa_selected.len();
 
     let mut club_by_fotmob: HashMap<i64, (usize, String)> = matched
         .iter()
@@ -376,6 +399,32 @@ pub async fn run_update(
     } else {
         fl_sources::model::ScrapeResult::default()
     };
+
+    // Inject user-imported SofaScore clubs directly (no network request needed)
+    if !sofa_selected.is_empty() {
+        let count = sofa_selected.len();
+        for (club_idx, club_name, mut imp) in sofa_selected {
+            let synthetic_id = -((club_idx as i64) + 500_000);
+            imp.snapshot.team_id_fotmob = synthetic_id;
+            club_by_fotmob.insert(synthetic_id, (club_idx, club_name.clone()));
+            if let Some(cap) = imp.captain {
+                scrape.captain_updates.push(fl_sources::model::CaptainUpdate {
+                    club_name: club_name.clone(),
+                    team_id_fotmob: synthetic_id,
+                    player_name: cap,
+                    player_id_fotmob: None,
+                    age: 0,
+                    nationality: String::new(),
+                    source: "sofascore".to_owned(),
+                    source_url: imp.snapshot.source_url.clone(),
+                });
+            }
+            scrape.squad_snapshots.push(imp.snapshot);
+        }
+        report
+            .sources_summary
+            .push(format!("SofaScore (importado manualmente): {count} club(es)"));
+    }
 
     // 4b. Ranked fallbacks for unmatched clubs: #2 API-Football (cached 24h) -> #3 ESPN (cached 12h)
     if !unmatched_clubs.is_empty() {
@@ -779,7 +828,9 @@ pub async fn run_update(
             }
         }
 
-        let source_label = if snap.source_url.contains("fotmob.com") {
+        let source_label = if snap.source_url.contains("sofascore.com") {
+            "SofaScore (importado)".to_owned()
+        } else if snap.source_url.contains("fotmob.com") {
             "FotMob".to_owned()
         } else if snap.source_url.contains("api-sports.io") {
             "API-Football".to_owned()

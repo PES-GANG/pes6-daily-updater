@@ -6,11 +6,29 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use pes6_engine::{
-    AppSettings, FotmobMatchPreview, ProgressEvent, RunReport, UpdateOptions, app_data_dir,
-    backups_dir, discover_option_files, load_manual_fotmob_ids, load_settings,
-    parse_fotmob_id_input, preview_fotmob_matches, save_manual_fotmob_ids, save_settings,
+    AppSettings, FotmobMatchPreview, ProgressEvent, RunReport, SofaScoreClubImport, UpdateOptions,
+    app_data_dir, apply_sofascore_lineups_json, backups_dir, discover_option_files,
+    load_manual_fotmob_ids, load_settings, load_sofascore_imports, parse_fotmob_id_input,
+    parse_sofascore_event_id, parse_sofascore_players_json, parse_sofascore_team_id,
+    preview_fotmob_matches, save_manual_fotmob_ids, save_settings, save_sofascore_imports,
 };
 use pes6_save::{OptionFile, Pes6Club, Pes6LeagueClub, Pes6LeagueGroup};
+
+#[derive(Debug, Clone)]
+struct SofaWizardState {
+    club_idx: usize,
+    club_name: String,
+    team_url_input: String,
+    players_json_input: String,
+    event_url_input: String,
+    lineups_json_input: String,
+}
+
+enum ClubRowAction {
+    None,
+    Preview(usize),
+    OpenSofaWizard(usize, String),
+}
 
 enum Screen {
     Setup,
@@ -19,6 +37,7 @@ enum Screen {
         result: Arc<Mutex<Option<Result<RunReport, String>>>>,
         single_preview_club: Option<usize>,
     },
+    SofaScoreWizard(SofaWizardState),
     ClubPreview {
         club_idx: usize,
         report: RunReport,
@@ -57,6 +76,8 @@ pub struct Pes6App {
     unlinked_clubs: HashSet<usize>,
     /// Persisted manual FotMob IDs keyed by lowercase club name (`0` = explicitly unlinked).
     saved_manual_ids: HashMap<String, i64>,
+    /// Persisted user-imported SofaScore club snapshots keyed by lowercase club name.
+    sofascore_imports: HashMap<String, SofaScoreClubImport>,
     settings: AppSettings,
     club_search: String,
     save_input: String,
@@ -93,6 +114,7 @@ impl Pes6App {
         );
 
         let saved_manual_ids = load_manual_fotmob_ids();
+        let sofascore_imports = load_sofascore_imports();
         let settings = load_settings();
         let mut app = Self {
             screen: Screen::Setup,
@@ -105,6 +127,7 @@ impl Pes6App {
             custom_inputs: HashMap::new(),
             unlinked_clubs: HashSet::new(),
             saved_manual_ids,
+            sofascore_imports,
             settings,
             club_search: String::new(),
             save_input,
@@ -376,16 +399,49 @@ impl Pes6App {
         club_emblems: &HashMap<usize, (usize, usize, Vec<u8>)>,
         input_width: f32,
         hint_text: &str,
-    ) -> Option<usize> {
+    ) -> ClubRowAction {
         let id = club.index;
-        let mut preview_requested = None;
+        let mut action = ClubRowAction::None;
         let key = club.name.trim().to_lowercase();
         let manual_id = self
             .custom_inputs
             .get(&id)
             .and_then(|s| parse_fotmob_id_input(s));
 
-        if let Some(m_id) = manual_id {
+        if let Some(sofa) = self.sofascore_imports.get(&key).cloned() {
+            let form_tag = sofa
+                .snapshot
+                .formation
+                .as_deref()
+                .map(|f| format!(" ({f})"))
+                .unwrap_or_default();
+            let link = ui
+                .link(
+                    egui::RichText::new(format!(
+                        "★ SofaScore ({} jug.){form_tag}",
+                        sofa.snapshot.members.len()
+                    ))
+                    .small()
+                    .color(egui::Color32::from_rgb(90, 220, 200)),
+                )
+                .on_hover_text("Plantel importado desde SofaScore. Click para editar o actualizar.");
+            if link.clicked() {
+                action = ClubRowAction::OpenSofaWizard(id, club.name.clone());
+            }
+            if ui
+                .small_button(
+                    egui::RichText::new("X")
+                        .small()
+                        .strong()
+                        .color(egui::Color32::from_rgb(235, 110, 110)),
+                )
+                .on_hover_text("Eliminar importación de SofaScore")
+                .clicked()
+            {
+                self.sofascore_imports.remove(&key);
+                save_sofascore_imports(&self.sofascore_imports);
+            }
+        } else if let Some(m_id) = manual_id {
             let url = format!("https://www.fotmob.com/teams/{m_id}/overview");
             let link = ui.link(
                 egui::RichText::new(format!("★ Manual #{m_id}"))
@@ -528,10 +584,21 @@ impl Pes6App {
                 .on_hover_text("Ver cómo va a quedar este equipo en PES 6 (sin guardar)")
                 .clicked()
             {
-                preview_requested = Some(id);
+                action = ClubRowAction::Preview(id);
+            }
+            if ui
+                .small_button(
+                    egui::RichText::new("Sofa")
+                        .small()
+                        .color(egui::Color32::from_rgb(95, 220, 200)),
+                )
+                .on_hover_text("Importar plantilla y formación desde SofaScore (tutorial asistido)")
+                .clicked()
+            {
+                action = ClubRowAction::OpenSofaWizard(id, club.name.clone());
             }
         }
-        preview_requested
+        action
     }
 }
 
@@ -1047,7 +1114,7 @@ impl eframe::App for Pes6App {
                                 );
                             });
 
-                            let mut preview_club_req: Option<usize> = None;
+                            let mut row_action = ClubRowAction::None;
                             let query = self.club_search.trim().to_lowercase();
                             ui.add_space(4.0);
                             egui::ScrollArea::vertical()
@@ -1058,7 +1125,10 @@ impl eframe::App for Pes6App {
                                         for item in &editor_list {
                                             let id = item.club.index;
                                             let has_fm =
-                                                self.effective_fotmob_id(id, &fm_map).is_some();
+                                                self.effective_fotmob_id(id, &fm_map).is_some()
+                                                    || self.sofascore_imports.contains_key(
+                                                        &item.club.name.trim().to_lowercase(),
+                                                    );
                                             if self.only_unmatched_filter && has_fm {
                                                 continue;
                                             }
@@ -1085,16 +1155,17 @@ impl eframe::App for Pes6App {
                                                         self.selected_club_ids.remove(&id);
                                                     }
                                                 }
-                                                if let Some(cid) = self.render_club_fotmob_controls(
+                                                let act = self.render_club_fotmob_controls(
                                                     ui,
                                                     &item.club,
                                                     item.player_count,
                                                     &fm_map,
                                                     &club_emblems,
-                                                    135.0,
+                                                    125.0,
                                                     "ID FotMob o link...",
-                                                ) {
-                                                    preview_club_req = Some(cid);
+                                                );
+                                                if !matches!(act, ClubRowAction::None) {
+                                                    row_action = act;
                                                 }
                                             });
                                         }
@@ -1106,12 +1177,15 @@ impl eframe::App for Pes6App {
                                                 .iter()
                                                 .filter(|c| {
                                                     if self.only_unmatched_filter
-                                                        && self
+                                                        && (self
                                                             .effective_fotmob_id(
                                                                 c.club.index,
                                                                 &fm_map,
                                                             )
                                                             .is_some()
+                                                            || self.sofascore_imports.contains_key(
+                                                                &c.club.name.trim().to_lowercase(),
+                                                            ))
                                                     {
                                                         return false;
                                                     }
@@ -1215,18 +1289,17 @@ impl eframe::App for Pes6App {
                                                                 self.selected_club_ids.remove(&id);
                                                             }
                                                         }
-                                                        if let Some(cid) =
-                                                            self.render_club_fotmob_controls(
-                                                                ui,
-                                                                &item.club,
-                                                                item.player_count,
-                                                                &fm_map,
-                                                                &club_emblems,
-                                                                145.0,
-                                                                "ID FotMob o URL...",
-                                                            )
-                                                        {
-                                                            preview_club_req = Some(cid);
+                                                        let act = self.render_club_fotmob_controls(
+                                                            ui,
+                                                            &item.club,
+                                                            item.player_count,
+                                                            &fm_map,
+                                                            &club_emblems,
+                                                            130.0,
+                                                            "ID FotMob o URL...",
+                                                        );
+                                                        if !matches!(act, ClubRowAction::None) {
+                                                            row_action = act;
                                                         }
                                                     });
                                                 }
@@ -1234,9 +1307,28 @@ impl eframe::App for Pes6App {
                                         }
                                     }
                                 });
-                            if let Some(cid) = preview_club_req {
-                                self.start_club_preview(cid);
-                                return;
+                            match row_action {
+                                ClubRowAction::Preview(cid) => {
+                                    self.start_club_preview(cid);
+                                    return;
+                                }
+                                ClubRowAction::OpenSofaWizard(cid, cname) => {
+                                    let existing_id = self
+                                        .sofascore_imports
+                                        .get(&cname.trim().to_lowercase())
+                                        .map(|i| i.team_id.to_string())
+                                        .unwrap_or_default();
+                                    self.screen = Screen::SofaScoreWizard(SofaWizardState {
+                                        club_idx: cid,
+                                        club_name: cname,
+                                        team_url_input: existing_id,
+                                        players_json_input: String::new(),
+                                        event_url_input: String::new(),
+                                        lineups_json_input: String::new(),
+                                    });
+                                    return;
+                                }
+                                ClubRowAction::None => {}
                             }
                         }
                     }
@@ -1318,6 +1410,291 @@ impl eframe::App for Pes6App {
                     ui.add(egui::ProgressBar::new(frac).show_percentage().animate(true));
                     ui.add_space(8.0);
                     ui.label(&ev.detail);
+                }
+
+                Screen::SofaScoreWizard(st) => {
+                    let mut st = st.clone();
+                    let mut go_back = false;
+                    let mut save_and_preview = false;
+                    let mut save_only = false;
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.heading(
+                            egui::RichText::new(format!(
+                                "Tutorial asistido: SofaScore — {}",
+                                st.club_name
+                            ))
+                            .color(egui::Color32::from_rgb(95, 220, 200)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Volver").clicked() {
+                                go_back = true;
+                            }
+                        });
+                    });
+                    ui.label(
+                        egui::RichText::new(
+                            "Como SofaScore bloquea descargas automáticas, usas tu propio navegador para abrir el JSON y pegarlo aquí en 30 segundos.",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                    ui.add_space(8.0);
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("sofascore_wizard_scroll")
+                        .max_height(480.0)
+                        .show(ui, |ui| {
+                            // PASO 1
+                            ui.group(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Paso 1 — Busca el equipo en SofaScore y pega su link")
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(120, 210, 255)),
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .button(format!("Buscar \"{}\" en SofaScore", st.club_name))
+                                        .clicked()
+                                    {
+                                        let q = st.club_name.replace(' ', "%20");
+                                        let _ = opener::open(format!(
+                                            "https://www.sofascore.com/search?q={q}"
+                                        ));
+                                    }
+                                    ui.label(
+                                        egui::RichText::new("Abre el equipo y copia la URL de arriba")
+                                            .small()
+                                            .weak(),
+                                    );
+                                });
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut st.team_url_input)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text("Ej: https://www.sofascore.com/team/football/lota-schwager/225921  (o solo 225921)"),
+                                );
+                                if let Some(tid) = parse_sofascore_team_id(&st.team_url_input) {
+                                    ui.label(
+                                        egui::RichText::new(format!("✓ ID de SofaScore detectado: {tid}"))
+                                            .small()
+                                            .color(egui::Color32::from_rgb(100, 210, 120)),
+                                    );
+                                }
+                            });
+
+                            ui.add_space(8.0);
+
+                            // PASO 2
+                            let detected_tid = parse_sofascore_team_id(&st.team_url_input);
+                            ui.group(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Paso 2 — Abre el JSON del plantel en tu navegador y pégalo aquí")
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(120, 210, 255)),
+                                );
+                                ui.horizontal(|ui| {
+                                    let open_btn = ui.add_enabled(
+                                        detected_tid.is_some(),
+                                        egui::Button::new("Abrir JSON del plantel en mi navegador"),
+                                    );
+                                    if open_btn.clicked()
+                                        && let Some(tid) = detected_tid
+                                    {
+                                        let _ = opener::open(format!(
+                                            "https://api.sofascore.com/api/v1/team/{tid}/players"
+                                        ));
+                                    }
+                                    if ui.button("Cargar archivo .json...").clicked() {
+                                        if let Some(p) = rfd::FileDialog::new()
+                                            .add_filter("JSON", &["json", "txt"])
+                                            .pick_file()
+                                        {
+                                            if let Ok(txt) = std::fs::read_to_string(p) {
+                                                st.players_json_input = txt;
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.label(
+                                    egui::RichText::new(
+                                        "En la pestaña que se abrió: presiona Ctrl+A, luego Ctrl+C, vuelve aquí y presiona Ctrl+V en el cuadro de abajo.",
+                                    )
+                                    .small()
+                                    .weak(),
+                                );
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut st.players_json_input)
+                                        .desired_rows(4)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text("Pega aquí el texto JSON completo de /api/v1/team/.../players"),
+                                );
+
+                                let parsed_players = if st.players_json_input.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(parse_sofascore_players_json(
+                                        &st.club_name,
+                                        detected_tid.unwrap_or(1),
+                                        &st.players_json_input,
+                                    ))
+                                };
+                                match &parsed_players {
+                                    Some(Ok(snap)) => {
+                                        let sample: Vec<String> = snap
+                                            .members
+                                            .iter()
+                                            .take(4)
+                                            .map(|m| match m.shirt_number {
+                                                Some(n) => format!("{} #{n}", m.player_name),
+                                                None => m.player_name.clone(),
+                                            })
+                                            .collect();
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "✓ Plantel válido: {} jugadores ({}, ...)",
+                                                snap.members.len(),
+                                                sample.join(", ")
+                                            ))
+                                            .small()
+                                            .color(egui::Color32::from_rgb(100, 210, 120)),
+                                        );
+                                    }
+                                    Some(Err(e)) => {
+                                        ui.label(
+                                            egui::RichText::new(format!("✗ {e}"))
+                                                .small()
+                                                .color(egui::Color32::from_rgb(240, 110, 110)),
+                                        );
+                                    }
+                                    None => {}
+                                }
+                            });
+
+                            ui.add_space(8.0);
+
+                            // PASO 3 (OPCIONAL)
+                            egui::CollapsingHeader::new(
+                                "Paso 3 (Opcional) — Formación y once titular del último partido",
+                            )
+                            .id_salt("sofa_step3_lineups")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Abre el último partido del club en SofaScore, copia su link (con #id:...) y pégalo aquí:",
+                                    )
+                                    .small()
+                                    .weak(),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut st.event_url_input)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text("Ej: https://www.sofascore.com/football/match/...#id:12345678"),
+                                );
+                                let ev_id = parse_sofascore_event_id(&st.event_url_input);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            ev_id.is_some(),
+                                            egui::Button::new("Abrir JSON de alineaciones en mi navegador"),
+                                        )
+                                        .clicked()
+                                        && let Some(eid) = ev_id
+                                    {
+                                        let _ = opener::open(format!(
+                                            "https://api.sofascore.com/api/v1/event/{eid}/lineups"
+                                        ));
+                                    }
+                                    if ui.button("Cargar .json...").clicked() {
+                                        if let Some(p) = rfd::FileDialog::new()
+                                            .add_filter("JSON", &["json", "txt"])
+                                            .pick_file()
+                                        {
+                                            if let Ok(txt) = std::fs::read_to_string(p) {
+                                                st.lineups_json_input = txt;
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut st.lineups_json_input)
+                                        .desired_rows(3)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text("Pega aquí el JSON de /api/v1/event/.../lineups (opcional)"),
+                                );
+                            });
+                        });
+
+                    // Build final validated import if Step 2 is valid
+                    let final_import = if st.players_json_input.trim().is_empty() {
+                        None
+                    } else {
+                        let tid = parse_sofascore_team_id(&st.team_url_input).unwrap_or(1);
+                        parse_sofascore_players_json(&st.club_name, tid, &st.players_json_input)
+                            .ok()
+                            .map(|mut snap| {
+                                let mut captain = None;
+                                if !st.lineups_json_input.trim().is_empty() {
+                                    if let Ok((_, _, cap)) =
+                                        apply_sofascore_lineups_json(&mut snap, &st.lineups_json_input)
+                                    {
+                                        captain = cap;
+                                    }
+                                }
+                                SofaScoreClubImport {
+                                    team_id: tid,
+                                    snapshot: snap,
+                                    captain,
+                                }
+                            })
+                    };
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                final_import.is_some(),
+                                egui::Button::new(
+                                    egui::RichText::new("Guardar y usar SofaScore").strong(),
+                                )
+                                .min_size(egui::vec2(190.0, 34.0)),
+                            )
+                            .clicked()
+                        {
+                            save_only = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                final_import.is_some(),
+                                egui::Button::new("Guardar y ver Preview en PES 6")
+                                    .min_size(egui::vec2(210.0, 34.0)),
+                            )
+                            .clicked()
+                        {
+                            save_and_preview = true;
+                        }
+                    });
+
+                    if go_back {
+                        self.screen = Screen::Setup;
+                    } else if (save_only || save_and_preview)
+                        && let Some(imp) = final_import
+                    {
+                        let key = st.club_name.trim().to_lowercase();
+                        self.sofascore_imports.insert(key, imp);
+                        save_sofascore_imports(&self.sofascore_imports);
+                        self.selected_club_ids.insert(st.club_idx);
+                        if save_and_preview {
+                            self.start_club_preview(st.club_idx);
+                        } else {
+                            self.screen = Screen::Setup;
+                        }
+                    } else {
+                        self.screen = Screen::SofaScoreWizard(st);
+                    }
                 }
 
                 Screen::ClubPreview { club_idx, report } => {
