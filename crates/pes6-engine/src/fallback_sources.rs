@@ -382,6 +382,7 @@ pub fn parse_wiki_es_players(wikitext: &str) -> Vec<SquadMember> {
                 nationality: nac,
                 age,
                 shirt_number: shirt,
+                ..SquadMember::default()
             });
         }
     }
@@ -437,6 +438,7 @@ pub fn parse_wiki_en_players(wikitext: &str) -> Vec<SquadMember> {
                 nationality: nac,
                 age: 0,
                 shirt_number: shirt,
+                ..SquadMember::default()
             });
         }
     }
@@ -561,6 +563,7 @@ fn parse_markdown_squad_rows(md: &str) -> Vec<SquadMember> {
                     nationality: String::new(),
                     age: 0,
                     shirt_number: shirt,
+                    ..SquadMember::default()
                 });
             }
         }

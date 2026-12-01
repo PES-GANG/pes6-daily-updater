@@ -436,9 +436,26 @@ pub struct SquadMember {
     pub player_name: String,
     pub player_id_fotmob: Option<i64>,
     pub position: String,
+    #[serde(default)]
+    pub extra_positions: Vec<String>,
     pub nationality: String,
     pub age: u32,
+    #[serde(default)]
+    pub height_cm: Option<u16>,
     pub shirt_number: Option<u32>,
+    /// FotMob season rating multiplied by 100 (e.g., 7.45 -> 745).
+    #[serde(default)]
+    pub rating_x100: Option<u16>,
+    #[serde(default)]
+    pub goals: u32,
+    #[serde(default)]
+    pub assists: u32,
+    #[serde(default)]
+    pub ycards: u32,
+    #[serde(default)]
+    pub rcards: u32,
+    #[serde(default)]
+    pub transfer_value: i64,
 }
 
 /// Authoritative current-squad membership for one indexed club.

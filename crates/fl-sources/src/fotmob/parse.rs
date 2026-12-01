@@ -326,13 +326,57 @@ pub(crate) fn extract_squad_members(
             if !seen.insert(member_identity(player_id, &name)) {
                 continue;
             }
+            let nationality = {
+                let n = trimmed(raw_member.get("countryName"));
+                if !n.is_empty() {
+                    n
+                } else {
+                    let c = trimmed(raw_member.get("cname"));
+                    if !c.is_empty() {
+                        c
+                    } else {
+                        trimmed(raw_member.get("ccode"))
+                    }
+                }
+            };
+            let height_cm = raw_member
+                .get("height")
+                .and_then(lenient_int)
+                .and_then(|h| u16::try_from(h).ok())
+                .filter(|&h| (148..=215).contains(&h));
+            let extra_positions: Vec<String> = raw_member
+                .get("positionIdsDesc")
+                .and_then(Value::as_str)
+                .map(|s| {
+                    s.split(',')
+                        .map(|p| p.trim().to_ascii_uppercase())
+                        .filter(|p| !p.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let rating_x100 = raw_member.get("rating").and_then(|v| {
+                let f = v.as_f64().or_else(|| v.as_str()?.parse::<f64>().ok())?;
+                if (3.0..=10.0).contains(&f) {
+                    Some((f * 100.0).round() as u16)
+                } else {
+                    None
+                }
+            });
             members.push(SquadMember {
                 player_name: name,
                 player_id_fotmob: player_id,
                 position: primary_squad_position(raw_member),
-                nationality: trimmed(raw_member.get("countryName")),
+                extra_positions,
+                nationality,
                 age: non_negative_u32(int_or_zero(raw_member.get("age"))),
+                height_cm,
                 shirt_number: shirt_number(raw_member),
+                rating_x100,
+                goals: non_negative_u32(int_or_zero(raw_member.get("goals"))),
+                assists: non_negative_u32(int_or_zero(raw_member.get("assists"))),
+                ycards: non_negative_u32(int_or_zero(raw_member.get("ycards"))),
+                rcards: non_negative_u32(int_or_zero(raw_member.get("rcards"))),
+                transfer_value: int_or_zero(raw_member.get("transferValue")),
             });
         }
     }

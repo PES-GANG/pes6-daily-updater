@@ -13,6 +13,7 @@ pub struct UpdateOptions {
     pub transfers: bool,
     pub cross_check_sources: bool,
     pub player_data: bool,
+    pub update_stats: bool,
     pub create_missing_players: bool,
     pub shirt_numbers: bool,
     pub captains: bool,
@@ -37,6 +38,7 @@ impl Default for UpdateOptions {
             transfers: true,
             cross_check_sources: true,
             player_data: true,
+            update_stats: true,
             create_missing_players: true,
             shirt_numbers: true,
             captains: true,
@@ -56,6 +58,7 @@ impl UpdateOptions {
         self.transfers
             && self.cross_check_sources
             && self.player_data
+            && self.update_stats
             && self.create_missing_players
             && self.shirt_numbers
             && self.captains
@@ -67,6 +70,7 @@ impl UpdateOptions {
         self.transfers = enabled;
         self.cross_check_sources = enabled;
         self.player_data = enabled;
+        self.update_stats = enabled;
         self.create_missing_players = enabled;
         self.shirt_numbers = enabled;
         self.captains = enabled;
@@ -96,6 +100,7 @@ pub struct RunReport {
     pub corroborated_transfers: Vec<String>,
     pub transfers_applied: Vec<String>,
     pub players_updated: Vec<String>,
+    pub stats_updated: Vec<String>,
     pub players_created: Vec<String>,
     pub shirts_updated: usize,
     pub captains_updated: Vec<String>,
@@ -123,10 +128,11 @@ impl RunReport {
             self.matched_clubs, self.total_clubs_in_save, self.scraped_clubs
         ));
         out.push_str(&format!(
-            "Summary:     {} transfers ({} cross-checked), {} players updated, {} players created, {} shirts, {} captains, {} formations, {} lineups\n\n",
+            "Summary:     {} transfers ({} cross-checked), {} bio updated, {} stats adjusted, {} players created, {} shirts, {} captains, {} formations, {} lineups\n\n",
             self.transfers_applied.len(),
             self.corroborated_transfers.len(),
             self.players_updated.len(),
+            self.stats_updated.len(),
             self.players_created.len(),
             self.shirts_updated,
             self.captains_updated.len(),
@@ -163,6 +169,16 @@ impl RunReport {
             out.push_str(&format!("=== NEW PLAYERS CREATED ({}) ===\n", self.players_created.len()));
             for line in &self.players_created {
                 out.push_str(&format!("  * {line}\n"));
+            }
+            out.push('\n');
+        }
+        if !self.stats_updated.is_empty() {
+            out.push_str(&format!(
+                "=== PLAYER STATS ADJUSTED ({}) ===\n",
+                self.stats_updated.len()
+            ));
+            for line in &self.stats_updated {
+                out.push_str(&format!("  ^ {line}\n"));
             }
             out.push('\n');
         }

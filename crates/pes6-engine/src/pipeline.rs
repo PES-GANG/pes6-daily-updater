@@ -19,7 +19,8 @@ use fl_sources::team_index::{self, TeamEntry};
 use fl_sources::transfermarkt::{TransfermarktRequest, fetch_transfermarkt_transfers};
 use fl_sources::{besoccer, sofascore, sortitoutsi, wikipedia};
 use pes6_save::{
-    NATION_FREE, NewPlayerSpec, OptionFile, Pes6Position, PlayerBioUpdate, parse_nation_id,
+    NATION_FREE, NewPlayerSpec, OptionFile, Pes6Position, PlayerBioUpdate, StatsAdjustment,
+    parse_nation_id,
 };
 
 use crate::config::{ProgressEvent, RunReport, UpdateOptions};
@@ -54,6 +55,114 @@ fn emit(cb: &Option<ProgressCallback>, stage: &str, detail: impl Into<String>, c
             total,
         });
     }
+}
+
+/// Estimate a realistic PES 6 target overall (60..=90) from FotMob rating, market value,
+/// club average tier, and age.
+fn estimate_target_overall(member: &SquadMember, club_tier: u8, age: u8) -> u8 {
+    // 1. FotMob season rating if available (e.g. 6.50..8.30)
+    if let Some(r100) = member.rating_x100 {
+        let r = f64::from(r100) / 100.0;
+        let delta = ((r - 6.85) * 8.0).round() as i32;
+        return (i32::from(club_tier) + delta).clamp(60, 91) as u8;
+    }
+    // 2. FotMob market value in EUR if available
+    if member.transfer_value > 0 {
+        let mv = member.transfer_value;
+        let mv_tier = if mv >= 80_000_000 {
+            87
+        } else if mv >= 40_000_000 {
+            84
+        } else if mv >= 15_000_000 {
+            81
+        } else if mv >= 5_000_000 {
+            78
+        } else if mv >= 1_500_000 {
+            75
+        } else if mv >= 500_000 {
+            72
+        } else {
+            69
+        };
+        // Blend 65% market value tier + 35% club tier so it stays balanced with the patch
+        let blended = (i32::from(mv_tier) * 65 + i32::from(club_tier) * 35) / 100;
+        return blended.clamp(60, 90) as u8;
+    }
+    // 3. Fallback (no FotMob stats, e.g., Wikipedia ES): club average + age curve
+    if age <= 19 {
+        club_tier.saturating_sub(4).max(60)
+    } else if age >= 35 {
+        club_tier.saturating_sub(1).max(62)
+    } else {
+        club_tier.saturating_sub(1).max(62)
+    }
+}
+
+/// Compute a safe, position-aware PES 6 stat adjustment for an existing player from FotMob data.
+/// Returns `None` when no FotMob performance/value data is available (preserving patch stats untouched).
+fn compute_stats_adjustment(
+    member: &SquadMember,
+    current_overall: u8,
+    club_tier: u8,
+) -> Option<(StatsAdjustment, String)> {
+    let has_rating = member.rating_x100.is_some();
+    let has_value = member.transfer_value > 0;
+    let has_perf = member.goals > 0 || member.assists > 0;
+    if !has_rating && !has_value && !has_perf {
+        return None;
+    }
+
+    let mut adj = StatsAdjustment::default();
+    let mut reason_parts: Vec<String> = Vec::new();
+
+    if let Some(r100) = member.rating_x100 {
+        let r = f64::from(r100) / 100.0;
+        let delta = ((r - 6.85) * 4.5).round().clamp(-4.0, 5.0) as i8;
+        adj.core_delta = delta;
+        reason_parts.push(format!("rating={r:.2} ({delta:+})"));
+    } else if has_value {
+        let target = estimate_target_overall(member, club_tier, member.age as u8);
+        let diff = i32::from(target) - i32::from(current_overall);
+        if diff.abs() >= 3 {
+            let delta = (diff / 3).clamp(-2, 3) as i8;
+            adj.core_delta = delta;
+            let mv_m = member.transfer_value as f64 / 1_000_000.0;
+            reason_parts.push(format!("val=€{mv_m:.1}M ({delta:+})"));
+        }
+    }
+
+    if member.goals >= 12 {
+        adj.shooting_bonus = 2;
+        reason_parts.push(format!("{}G (+2 shot)", member.goals));
+    } else if member.goals >= 5 {
+        adj.shooting_bonus = 1;
+        reason_parts.push(format!("{}G (+1 shot)", member.goals));
+    }
+
+    if member.assists >= 9 {
+        adj.passing_bonus = 2;
+        reason_parts.push(format!("{}A (+2 pass)", member.assists));
+    } else if member.assists >= 4 {
+        adj.passing_bonus = 1;
+        reason_parts.push(format!("{}A (+1 pass)", member.assists));
+    }
+
+    if member.ycards >= 7 || member.rcards >= 2 {
+        adj.aggression_bonus = 1;
+    }
+
+    // Gentle age curve (only when FotMob data is present)
+    if member.age >= 35 {
+        adj.pace_delta = -1;
+        adj.mentality_bonus = 1;
+    } else if member.age >= 16 && member.age <= 21 && member.transfer_value >= 10_000_000 {
+        adj.pace_delta = 1;
+    }
+
+    if adj.is_noop() {
+        return None;
+    }
+    Some((adj, reason_parts.join(", ")))
 }
 
 /// Load FotMob club catalog from 30-day cache or crawl FotMob sitemaps.
@@ -479,28 +588,60 @@ pub async fn run_update(
                 matched_real_ids.insert(pid);
                 target_member_ids.push((pid, shirt, member.player_name.clone()));
 
-                // Update player bio/position data if requested
+                let extra_pos: Vec<Pes6Position> = member
+                    .extra_positions
+                    .iter()
+                    .filter_map(|p| Pes6Position::from_modern_label(p))
+                    .collect();
+
+                // Update player bio/position/height data if requested
                 if options.player_data {
                     let bio = PlayerBioUpdate {
                         age: (member.age >= 15 && member.age <= 46).then_some(member.age as u8),
-                        height_cm: None,
+                        height_cm: member.height_cm,
                         weight_kg: None,
                         nationality_id: parse_nation_id(&member.nationality),
                         left_footed: None,
                         reg_pos: Pes6Position::from_modern_label(&member.position),
-                        extra_positions: Vec::new(),
+                        extra_positions: extra_pos.clone(),
                     };
                     if of.update_player_bio(pid, &bio) {
                         report.players_updated.push(format!(
-                            "{} ({pes6_club_name}) [age={}, nat={}, pos={}]",
-                            member.player_name, member.age, member.nationality, member.position
+                            "{} ({pes6_club_name}) [age={}, h={}, nat={}, pos={}]",
+                            member.player_name,
+                            member.age,
+                            member.height_cm.map_or("-".to_owned(), |h| format!("{h}cm")),
+                            member.nationality,
+                            member.position
                         ));
+                    }
+                }
+
+                // Adjust existing player's 26 PES 6 stats from FotMob rating / value / goals / assists
+                if options.update_stats {
+                    let club_tier = club_average_overall.get(&club_idx).copied().unwrap_or(72);
+                    let cur_ov = of.player(pid).map(|p| p.overall).unwrap_or(club_tier);
+                    if let Some((adj, reason)) =
+                        compute_stats_adjustment(member, cur_ov, club_tier)
+                    {
+                        if of.adjust_player_stats(pid, &adj) {
+                            let new_ov = of.player(pid).map(|p| p.overall).unwrap_or(cur_ov);
+                            report.stats_updated.push(format!(
+                                "{} ({pes6_club_name}): OVR {cur_ov} -> {new_ov} [{reason}]",
+                                member.player_name
+                            ));
+                        }
                     }
                 }
             } else if options.create_missing_players {
                 // Create missing player in a free PES 6 slot
                 let reg_pos =
                     Pes6Position::from_modern_label(&member.position).unwrap_or(Pes6Position::Cm);
+                let extra_pos: Vec<Pes6Position> = member
+                    .extra_positions
+                    .iter()
+                    .filter_map(|p| Pes6Position::from_modern_label(p))
+                    .collect();
                 let nat_id = parse_nation_id(&member.nationality).unwrap_or(NATION_FREE);
                 let age = if member.age >= 16 && member.age <= 44 {
                     member.age as u8
@@ -508,12 +649,7 @@ pub async fn run_update(
                     22
                 };
                 let club_tier = club_average_overall.get(&club_idx).copied().unwrap_or(72);
-                // Slightly lower rating for very young squad additions
-                let target_ov = if age <= 19 {
-                    club_tier.saturating_sub(5).max(60)
-                } else {
-                    club_tier.saturating_sub(2).max(62)
-                };
+                let target_ov = estimate_target_overall(member, club_tier, age);
                 let (default_h, default_w) = match reg_pos {
                     Pes6Position::Gk => (189, 82),
                     Pes6Position::Cb | Pes6Position::Cwp => (186, 80),
@@ -523,12 +659,12 @@ pub async fn run_update(
                 let spec = NewPlayerSpec {
                     full_name: member.player_name.clone(),
                     age,
-                    height_cm: default_h,
+                    height_cm: member.height_cm.unwrap_or(default_h),
                     weight_kg: default_w,
                     nationality_id: nat_id,
                     left_footed: false,
                     reg_pos,
-                    extra_positions: Vec::new(),
+                    extra_positions: extra_pos,
                     target_overall: target_ov,
                 };
                 if let Some(new_id) = of.create_player_excluding(&spec, &claimed_players) {
@@ -718,6 +854,7 @@ pub async fn run_update(
                 nationality: tr.nationality.clone(),
                 age: tr.age,
                 shirt_number: tr.shirt_number,
+                ..SquadMember::default()
             };
             let sources_tag = tr.sources.join(", ");
             let shirt = tr

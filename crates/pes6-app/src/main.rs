@@ -38,6 +38,9 @@ enum Commands {
         /// No crear jugadores faltantes en slots libres
         #[arg(long)]
         no_create: bool,
+        /// No ajustar stats de jugadores existentes desde FotMob
+        #[arg(long)]
+        no_stats: bool,
         /// No contrastar con fuentes secundarias (solo FotMob)
         #[arg(long)]
         no_cross_check: bool,
@@ -135,6 +138,7 @@ fn main() -> Result<()> {
             save,
             preview,
             no_create,
+            no_stats,
             no_cross_check,
             clubs,
             fallback,
@@ -178,6 +182,7 @@ fn main() -> Result<()> {
                 save_path,
                 preview,
                 create_missing_players: !no_create,
+                update_stats: !no_stats,
                 cross_check_sources: !no_cross_check,
                 selected_clubs,
                 fallback_source,

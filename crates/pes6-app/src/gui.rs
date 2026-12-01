@@ -292,7 +292,11 @@ impl eframe::App for Pes6App {
                             );
                             ui.checkbox(
                                 &mut self.options.player_data,
-                                "Actualizar datos de jugadores (edad, nacionalidad, posición)",
+                                "Actualizar datos de jugadores (edad, altura, nacionalidad, posiciones)",
+                            );
+                            ui.checkbox(
+                                &mut self.options.update_stats,
+                                "Ajustar stats desde FotMob (rating, goles, asistencias y valor de mercado)",
                             );
                             ui.checkbox(
                                 &mut self.options.create_missing_players,
@@ -673,10 +677,11 @@ impl eframe::App for Pes6App {
                         report.matched_clubs, report.total_clubs_in_save, report.scraped_clubs
                     ));
                     ui.label(format!(
-                        "Traspasos: {} ({} contrastados)  |  Datos actualizados: {}  |  Jugadores creados: {}",
+                        "Traspasos: {} ({} contrastados)  |  Bio: {}  |  Stats ajustadas: {}  |  Creados: {}",
                         report.transfers_applied.len(),
                         report.corroborated_transfers.len(),
                         report.players_updated.len(),
+                        report.stats_updated.len(),
                         report.players_created.len(),
                     ));
                     ui.label(format!(

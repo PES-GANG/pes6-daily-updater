@@ -950,3 +950,158 @@ pub fn initialize_new_player(data: &mut [u8], id: u16, spec: &NewPlayerSpec) -> 
     set_stat(data, id, fields::ABILITY_EDITED, 1);
     true
 }
+
+/// Relative stat adjustments (derived from live FotMob rating, goals, assists, and market value).
+#[derive(Debug, Clone, Default)]
+pub struct StatsAdjustment {
+    /// Core position-relevant ability delta (clamped to -5..=+5).
+    pub core_delta: i8,
+    /// Shooting/attacking bonus from goals (0..=+3).
+    pub shooting_bonus: i8,
+    /// Passing/technique bonus from assists (0..=+3).
+    pub passing_bonus: i8,
+    /// Aggression bonus from cards (0..=+2).
+    pub aggression_bonus: i8,
+    /// Pace/stamina delta from age/development (-2..=+2).
+    pub pace_delta: i8,
+    /// Mentality/teamwork bonus (0..=+2).
+    pub mentality_bonus: i8,
+}
+
+impl StatsAdjustment {
+    pub fn is_noop(&self) -> bool {
+        self.core_delta == 0
+            && self.shooting_bonus == 0
+            && self.passing_bonus == 0
+            && self.aggression_bonus == 0
+            && self.pace_delta == 0
+            && self.mentality_bonus == 0
+    }
+}
+
+/// Gently adjust an existing player's PES 6 abilities based on live performance signals,
+/// preserving their unique profile and keeping every stat safely within `45..=96`.
+pub fn adjust_player_stats(data: &mut [u8], id: u16, adj: &StatsAdjustment) -> bool {
+    if player_address(id).is_none() || adj.is_noop() {
+        return false;
+    }
+    let reg_pos = Pes6Position::from_reg_code(get_stat(data, id, fields::REG_POS) as u8)
+        .unwrap_or(Pes6Position::Cm);
+
+    let mut changed = false;
+    let mut bump = |field: StatField, delta: i8| {
+        if delta == 0 {
+            return;
+        }
+        let cur = get_stat(data, id, field) as i32;
+        let next = (cur + i32::from(delta)).clamp(45, 96) as u16;
+        if next != cur as u16 {
+            set_stat(data, id, field, next);
+            changed = true;
+        }
+    };
+
+    let core = adj.core_delta.clamp(-5, 5);
+    if core != 0 {
+        let core_fields: &[StatField] = match reg_pos {
+            Pes6Position::Gk => &[
+                fields::GK_SKILLS,
+                fields::RESPONSE,
+                fields::DEFENCE,
+                fields::JUMP,
+                fields::MENTALITY,
+            ],
+            Pes6Position::Cb | Pes6Position::Cwp => &[
+                fields::DEFENCE,
+                fields::BALANCE,
+                fields::RESPONSE,
+                fields::HEADING,
+                fields::JUMP,
+                fields::TEAMWORK,
+            ],
+            Pes6Position::Sb | Pes6Position::Wb => &[
+                fields::DEFENCE,
+                fields::STAMINA,
+                fields::SPEED,
+                fields::L_PASS_ACC,
+                fields::DRIB_ACC,
+                fields::RESPONSE,
+            ],
+            Pes6Position::Dm => &[
+                fields::DEFENCE,
+                fields::BALANCE,
+                fields::STAMINA,
+                fields::S_PASS_ACC,
+                fields::L_PASS_ACC,
+                fields::TEAMWORK,
+            ],
+            Pes6Position::Cm => &[
+                fields::S_PASS_ACC,
+                fields::L_PASS_ACC,
+                fields::TECHNIQUE,
+                fields::DRIB_ACC,
+                fields::STAMINA,
+                fields::TEAMWORK,
+            ],
+            Pes6Position::Sm | Pes6Position::Wg => &[
+                fields::SPEED,
+                fields::ACCEL,
+                fields::DRIB_ACC,
+                fields::DRIB_SPE,
+                fields::AGILITY,
+                fields::TECHNIQUE,
+            ],
+            Pes6Position::Am | Pes6Position::Ss => &[
+                fields::ATTACK,
+                fields::TECHNIQUE,
+                fields::DRIB_ACC,
+                fields::S_PASS_ACC,
+                fields::SHOT_ACC,
+                fields::AGILITY,
+            ],
+            Pes6Position::Cf => &[
+                fields::ATTACK,
+                fields::SHOT_ACC,
+                fields::SHOT_TEC,
+                fields::RESPONSE,
+                fields::SHOT_POW,
+                fields::HEADING,
+            ],
+        };
+        for &f in core_fields {
+            bump(f, core);
+        }
+    }
+
+    if adj.shooting_bonus != 0 && !reg_pos.is_goalkeeper() {
+        let s = adj.shooting_bonus.clamp(-2, 3);
+        bump(fields::ATTACK, s);
+        bump(fields::SHOT_ACC, s);
+        bump(fields::SHOT_TEC, s);
+    }
+    if adj.passing_bonus != 0 && !reg_pos.is_goalkeeper() {
+        let p = adj.passing_bonus.clamp(-2, 3);
+        bump(fields::S_PASS_ACC, p);
+        bump(fields::L_PASS_ACC, p);
+        bump(fields::TECHNIQUE, p);
+    }
+    if adj.aggression_bonus != 0 {
+        bump(fields::AGGRESSION, adj.aggression_bonus.clamp(0, 2));
+    }
+    if adj.pace_delta != 0 && !reg_pos.is_goalkeeper() {
+        let pd = adj.pace_delta.clamp(-2, 2);
+        bump(fields::SPEED, pd);
+        bump(fields::ACCEL, pd);
+        bump(fields::STAMINA, pd);
+    }
+    if adj.mentality_bonus != 0 {
+        let m = adj.mentality_bonus.clamp(0, 2);
+        bump(fields::MENTALITY, m);
+        bump(fields::TEAMWORK, m);
+    }
+
+    if changed {
+        set_stat(data, id, fields::ABILITY_EDITED, 1);
+    }
+    changed
+}

@@ -11,8 +11,8 @@ use crate::crypto::{decrypt_pc_option_file, encrypt_pc_option_file, verify_check
 use crate::formation;
 use crate::player::{
     NewPlayerSpec, PLAYER_FIRST_EDIT, PLAYER_FIRST_UNUSED, PLAYER_LAST_EDIT_EXCL,
-    PLAYER_TOTAL_STD, Pes6Player, PlayerBioUpdate, all_player_ids, initialize_new_player,
-    player_address, update_player_bio,
+    PLAYER_TOTAL_STD, Pes6Player, PlayerBioUpdate, StatsAdjustment, adjust_player_stats,
+    all_player_ids, initialize_new_player, player_address, update_player_bio,
 };
 use crate::squad::{self, SquadEntry};
 
@@ -239,6 +239,11 @@ impl OptionFile {
     /// Update an existing player's biographical/position data.
     pub fn update_player_bio(&mut self, id: u16, upd: &PlayerBioUpdate) -> bool {
         update_player_bio(&mut self.data, id, upd)
+    }
+
+    /// Gently adjust an existing player's PES 6 stats from live performance data.
+    pub fn adjust_player_stats(&mut self, id: u16, adj: &StatsAdjustment) -> bool {
+        adjust_player_stats(&mut self.data, id, adj)
     }
 
     /// Transfer `player_id` to `to_club` (removing them from their previous club if any).
