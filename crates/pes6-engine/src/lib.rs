@@ -14,6 +14,7 @@ pub use paths::{
 };
 pub use pipeline::{FotmobMatchPreview, ProgressCallback, preview_fotmob_matches, run_update};
 pub use transfermarkt::{
-    TransfermarktClubRef, fetch_transfermarkt_club, load_transfermarkt_clubs,
-    parse_transfermarkt_club_url, save_transfermarkt_clubs,
+    TransfermarktClubRef, fetch_transfermarkt_club, fetch_transfermarkt_league_clubs,
+    load_transfermarkt_clubs, match_tm_league_to_pes6, parse_transfermarkt_club_url,
+    save_transfermarkt_clubs,
 };

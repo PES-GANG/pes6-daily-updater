@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use pes6_engine::{
     AppSettings, FotmobMatchPreview, ProgressEvent, RunReport, TransfermarktClubRef, UpdateOptions,
-    app_data_dir, backups_dir, discover_option_files, load_manual_fotmob_ids, load_settings,
-    load_transfermarkt_clubs, parse_fotmob_id_input, parse_transfermarkt_club_url,
-    preview_fotmob_matches, save_manual_fotmob_ids, save_settings, save_transfermarkt_clubs,
+    app_data_dir, backups_dir, discover_option_files, fetch_transfermarkt_league_clubs,
+    load_manual_fotmob_ids, load_settings, load_transfermarkt_clubs, match_tm_league_to_pes6,
+    parse_fotmob_id_input, parse_transfermarkt_club_url, preview_fotmob_matches,
+    save_manual_fotmob_ids, save_settings, save_transfermarkt_clubs,
 };
 use pes6_save::{OptionFile, Pes6Club, Pes6LeagueClub, Pes6LeagueGroup};
 
@@ -60,6 +61,12 @@ pub struct Pes6App {
     saved_manual_ids: HashMap<String, i64>,
     /// Persisted user-linked Transfermarkt club URLs keyed by lowercase club name.
     tm_clubs: HashMap<String, TransfermarktClubRef>,
+    /// Per-league Transfermarkt competition URL input (`league_idx -> url`).
+    league_tm_inputs: HashMap<usize, String>,
+    /// Per-league status message after linking from Transfermarkt (`league_idx -> (ok, msg)`).
+    league_tm_status: HashMap<usize, (bool, String)>,
+    /// Background result from async league Transfermarkt link fetch.
+    league_tm_pending: Arc<Mutex<Option<(usize, Result<(usize, usize, Vec<(String, TransfermarktClubRef)>), String>)>>>,
     settings: AppSettings,
     club_search: String,
     save_input: String,
@@ -110,6 +117,9 @@ impl Pes6App {
             unlinked_clubs: HashSet::new(),
             saved_manual_ids,
             tm_clubs,
+            league_tm_inputs: HashMap::new(),
+            league_tm_status: HashMap::new(),
+            league_tm_pending: Arc::new(Mutex::new(None)),
             settings,
             club_search: String::new(),
             save_input,
@@ -570,6 +580,20 @@ impl Pes6App {
             {
                 preview_requested = Some(id);
             }
+            if ui
+                .small_button(
+                    egui::RichText::new("TM")
+                        .small()
+                        .color(egui::Color32::from_rgb(195, 145, 255)),
+                )
+                .on_hover_text(format!("Buscar \"{}\" en Transfermarkt", club.name))
+                .clicked()
+            {
+                let q = club.name.trim().replace(' ', "+");
+                let _ = opener::open(format!(
+                    "https://www.transfermarkt.com/schnellsuche/ergebnis/schnellsuche?query={q}"
+                ));
+            }
         }
         preview_requested
     }
@@ -855,6 +879,28 @@ impl eframe::App for Pes6App {
                 .weak(),
             );
             ui.separator();
+
+            // Poll background Transfermarkt league link result if any
+            if let Some((l_idx, res)) = self.league_tm_pending.lock().ok().and_then(|mut g| g.take()) {
+                match res {
+                    Ok((matched_cnt, total_cnt, pairs)) => {
+                        for (k, v) in pairs {
+                            self.tm_clubs.insert(k, v);
+                        }
+                        save_transfermarkt_clubs(&self.tm_clubs);
+                        self.league_tm_status.insert(
+                            l_idx,
+                            (
+                                true,
+                                format!("✓ {matched_cnt}/{total_cnt} equipos vinculados con Transfermarkt"),
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        self.league_tm_status.insert(l_idx, (false, format!("✗ {e}")));
+                    }
+                }
+            }
 
             // Check if background run completed
             let finished = if let Screen::Running {
@@ -1239,6 +1285,91 @@ impl eframe::App for Pes6App {
                                                                 ));
                                                             }
                                                         }
+                                                    }
+                                                    if ui
+                                                        .small_button(
+                                                            egui::RichText::new("Buscar liga TM")
+                                                                .color(egui::Color32::from_rgb(
+                                                                    195, 145, 255,
+                                                                )),
+                                                        )
+                                                        .on_hover_text(format!(
+                                                            "Buscar \"{}\" en Transfermarkt",
+                                                            league.name
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        let q = league.name.trim().replace(' ', "+");
+                                                        let _ = opener::open(format!(
+                                                            "https://www.transfermarkt.com/schnellsuche/ergebnis/schnellsuche?query={q}"
+                                                        ));
+                                                    }
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    let tm_url_entry = self
+                                                        .league_tm_inputs
+                                                        .entry(l_idx)
+                                                        .or_default();
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(tm_url_entry)
+                                                            .desired_width(290.0)
+                                                            .hint_text("Pega URL de liga Transfermarkt (ej: .../wettbewerb/CL2F)"),
+                                                    );
+                                                    let can_link = tm_url_entry
+                                                        .to_ascii_lowercase()
+                                                        .contains("transfermarkt.");
+                                                    if ui
+                                                        .add_enabled(
+                                                            can_link,
+                                                            egui::Button::new(
+                                                                egui::RichText::new("Vincular liga TM")
+                                                                    .small()
+                                                                    .color(egui::Color32::from_rgb(
+                                                                        195, 145, 255,
+                                                                    )),
+                                                            ),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Lee todos los equipos de esa liga en Transfermarkt y los vincula por nombre automáticamente",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        let url = tm_url_entry.trim().to_owned();
+                                                        let league_clubs: Vec<Pes6Club> = league
+                                                            .clubs
+                                                            .iter()
+                                                            .map(|c| c.club.clone())
+                                                            .collect();
+                                                        let total_cnt = league_clubs.len();
+                                                        let pending = self.league_tm_pending.clone();
+                                                        let repaint = ui.ctx().clone();
+                                                        self.league_tm_status.insert(
+                                                            l_idx,
+                                                            (true, "Buscando equipos en Transfermarkt...".to_owned()),
+                                                        );
+                                                        self.runtime.spawn(async move {
+                                                            let out = match fetch_transfermarkt_league_clubs(&url).await {
+                                                                Ok(tm_list) => {
+                                                                    let pairs = match_tm_league_to_pes6(&league_clubs, &tm_list);
+                                                                    Ok((pairs.len(), total_cnt, pairs))
+                                                                }
+                                                                Err(e) => Err(format!("{e}")),
+                                                            };
+                                                            if let Ok(mut guard) = pending.lock() {
+                                                                *guard = Some((l_idx, out));
+                                                            }
+                                                            repaint.request_repaint();
+                                                        });
+                                                    }
+                                                    if let Some((ok, msg)) =
+                                                        self.league_tm_status.get(&l_idx)
+                                                    {
+                                                        let col = if *ok {
+                                                            egui::Color32::from_rgb(100, 210, 120)
+                                                        } else {
+                                                            egui::Color32::from_rgb(240, 110, 110)
+                                                        };
+                                                        ui.label(egui::RichText::new(msg).small().color(col));
                                                     }
                                                 });
                                                 for item in &matching {

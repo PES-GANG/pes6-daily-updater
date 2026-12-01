@@ -100,7 +100,7 @@ fn expand_club_alias(raw: &str) -> String {
 /// Deeper club core normalizer that strips South American & European prefixes/suffixes
 /// ("Deportes", "Club Atletico", "EC", "CD", "de Arica", "De Santiago", etc.)
 /// so minor naming differences between PES 6 patches and FotMob match cleanly.
-fn normalize_club_core(raw: &str) -> String {
+pub(crate) fn normalize_club_core(raw: &str) -> String {
     let base = fl_text::fold_text(&raw.replace('-', " "));
     let prefixes = [
         "club social y deportivo ",

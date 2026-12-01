@@ -540,3 +540,141 @@ pub async fn fetch_transfermarkt_club(
     write_cached_tm(&cpath, &snap);
     Some(snap)
 }
+
+/// Fetch all clubs listed in a Transfermarkt competition/league page (e.g.
+/// `https://www.transfermarkt.com/segunda-division-fase-2/startseite/wettbewerb/CL2F`).
+pub async fn fetch_transfermarkt_league_clubs(
+    league_url: &str,
+) -> anyhow::Result<Vec<(String, TransfermarktClubRef)>> {
+    let url = league_url.trim();
+    if !url.to_ascii_lowercase().contains("transfermarkt.") {
+        anyhow::bail!("La URL debe ser de transfermarkt.com (o transfermarkt.es)");
+    }
+    let http = HttpClient::live().map_err(|e| anyhow::anyhow!("HTTP init error: {e}"))?;
+    let headers = [
+        (
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        ),
+        ("Accept-Language", "en-US,en;q=0.9,es;q=0.8"),
+    ];
+    let resp = http
+        .get_ok(&Request::get(url).headers(headers), &RetryPolicy::NONE)
+        .await
+        .map_err(|e| anyhow::anyhow!("No se pudo descargar la liga desde Transfermarkt: {e}"))?;
+    let html_str = resp.text();
+    let doc = Html::parse_document(&html_str);
+    let table_sel = Selector::parse("table.items").unwrap();
+    let link_sel = Selector::parse("a[href*=\"/startseite/verein/\"]").unwrap();
+    let href_re = Regex::new(r"/([^/]+)/startseite/verein/(\d+)").unwrap();
+
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut clubs = Vec::new();
+
+    // Prefer links inside table.items, fallback to full document
+    let link_els: Vec<scraper::ElementRef<'_>> = if let Some(tbl) = doc.select(&table_sel).next() {
+        let v: Vec<_> = tbl.select(&link_sel).collect();
+        if v.is_empty() {
+            doc.select(&link_sel).collect()
+        } else {
+            v
+        }
+    } else {
+        doc.select(&link_sel).collect()
+    };
+
+    for a in link_els {
+        let Some(href) = a.value().attr("href") else {
+            continue;
+        };
+        let Some(caps) = href_re.captures(href) else {
+            continue;
+        };
+        let slug = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
+        let Ok(verein_id) = caps
+            .get(2)
+            .map(|m| m.as_str())
+            .unwrap_or("")
+            .parse::<i64>()
+        else {
+            continue;
+        };
+        let name = a.text().collect::<String>().trim().to_owned();
+        if name.is_empty() || slug.is_empty() || verein_id <= 0 {
+            continue;
+        }
+        if seen_ids.insert(verein_id) {
+            clubs.push((
+                name,
+                TransfermarktClubRef {
+                    slug: slug.to_owned(),
+                    verein_id,
+                },
+            ));
+        }
+    }
+    if clubs.is_empty() {
+        anyhow::bail!("No se encontraron equipos en esa página de liga de Transfermarkt");
+    }
+    Ok(clubs)
+}
+
+/// Match PES 6 clubs in a league against clubs scraped from a Transfermarkt league page.
+/// Returns `Vec<(lowercase_pes6_club_name, TransfermarktClubRef)>`.
+pub fn match_tm_league_to_pes6(
+    pes6_clubs: &[pes6_save::Pes6Club],
+    tm_clubs: &[(String, TransfermarktClubRef)],
+) -> Vec<(String, TransfermarktClubRef)> {
+    let tm_prepped: Vec<(&str, String, String, &TransfermarktClubRef)> = tm_clubs
+        .iter()
+        .map(|(name, r)| {
+            (
+                name.as_str(),
+                fl_text::clean_club_name(name),
+                crate::matcher::normalize_club_core(name),
+                r,
+            )
+        })
+        .collect();
+
+    let mut used_ids = std::collections::HashSet::new();
+    let mut matched = Vec::new();
+
+    for club in pes6_clubs {
+        let key = club.name.trim().to_lowercase();
+        let clean = fl_text::clean_club_name(&club.name);
+        let core = crate::matcher::normalize_club_core(&club.name);
+
+        // 1. Exact clean or core match
+        let exact = tm_prepped.iter().find(|(_, tc, tcore, r)| {
+            !used_ids.contains(&r.verein_id)
+                && ((!clean.is_empty() && *tc == clean) || (!core.is_empty() && *tcore == core))
+        });
+        if let Some(&(_, _, _, r)) = exact {
+            used_ids.insert(r.verein_id);
+            matched.push((key, r.clone()));
+            continue;
+        }
+
+        // 2. Fuzzy match within the same league (>= 78.0)
+        let best = tm_prepped
+            .iter()
+            .filter(|(_, _, _, r)| !used_ids.contains(&r.verein_id))
+            .map(|(_, tc, tcore, r)| {
+                let s1 = fl_text::fuzz::ratio(&clean, tc) * 0.45
+                    + fl_text::fuzz::token_set_ratio(&clean, tc) * 0.55;
+                let s2 = fl_text::fuzz::ratio(&core, tcore) * 0.45
+                    + fl_text::fuzz::token_set_ratio(&core, tcore) * 0.55;
+                (r, s1.max(s2))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|(_, score)| *score >= 78.0);
+
+        if let Some((&r, _)) = best {
+            used_ids.insert(r.verein_id);
+            matched.push((key, r.clone()));
+        }
+    }
+
+    matched
+}
