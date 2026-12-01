@@ -10,7 +10,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use pes6_engine::{
-    FallbackSource, ProgressEvent, UpdateOptions, discover_option_files, load_manual_fotmob_ids,
+    ProgressEvent, UpdateOptions, discover_option_files, load_manual_fotmob_ids,
     parse_fotmob_id_input, preview_fotmob_matches,
 };
 use pes6_save::OptionFile;
@@ -42,15 +42,9 @@ enum Commands {
         /// No ajustar stats de jugadores existentes desde FotMob
         #[arg(long)]
         no_stats: bool,
-        /// No contrastar con fuentes secundarias (solo FotMob)
-        #[arg(long)]
-        no_cross_check: bool,
         /// Lista separada por comas de equipos puntuales a actualizar (ej: "Colo-Colo,Real Madrid")
         #[arg(long)]
         clubs: Option<String>,
-        /// Fuente alternativa si un club no existe en FotMob (auto|wikipedia-es|wikipedia-en|transfermarkt|besoccer|none)
-        #[arg(long, default_value = "auto")]
-        fallback: String,
         /// IDs manuales de FotMob por club (ej: "Provincial Ovalle=123456,Colo-Colo=7815")
         #[arg(long)]
         fotmob_id: Option<String>,
@@ -143,17 +137,10 @@ fn main() -> Result<()> {
             preview,
             no_create,
             no_stats,
-            no_cross_check,
             clubs,
-            fallback,
             fotmob_id,
             max_clubs,
         }) => {
-            let fallback_source = FallbackSource::parse_cli(&fallback).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Valor inválido para --fallback: '{fallback}'. Usa auto, wikipedia-es, wikipedia-en, transfermarkt, besoccer o none"
-                )
-            })?;
             let save_path = save
                 .or_else(|| discover_option_files().into_iter().next())
                 .ok_or_else(|| anyhow::anyhow!("No se encontró KONAMI-WIN32PES6OPT; usa --save <ruta>"))?;
@@ -212,9 +199,7 @@ fn main() -> Result<()> {
                 preview,
                 create_missing_players: !no_create,
                 update_stats: !no_stats,
-                cross_check_sources: !no_cross_check,
                 selected_clubs,
-                fallback_source,
                 manual_fotmob_ids,
                 max_clubs,
                 ..UpdateOptions::default()

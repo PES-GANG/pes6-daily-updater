@@ -5,13 +5,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::fallback_sources::FallbackSource;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateOptions {
     pub save_path: PathBuf,
     pub transfers: bool,
-    pub cross_check_sources: bool,
     pub player_data: bool,
     pub update_stats: bool,
     pub create_missing_players: bool,
@@ -23,13 +20,8 @@ pub struct UpdateOptions {
     /// Optional explicit set of PES 6 club indices (`0..140`) to update.
     /// `None` means all matched clubs.
     pub selected_clubs: Option<Vec<usize>>,
-    /// Fallback source to use when a club does not exist in FotMob.
-    pub fallback_source: FallbackSource,
     /// Optional per-club manual FotMob team IDs (`pes6_club_index -> fotmob_id`).
-    /// Overrides automatic matching and lets unmatched clubs fetch directly from FotMob.
     pub manual_fotmob_ids: HashMap<usize, i64>,
-    /// Optional per-club custom source URL (Wikipedia / Transfermarkt / BeSoccer / etc.).
-    pub custom_club_urls: HashMap<usize, String>,
     /// Optional limit on number of clubs to process (None = all matched clubs).
     pub max_clubs: Option<usize>,
 }
@@ -39,7 +31,6 @@ impl Default for UpdateOptions {
         Self {
             save_path: PathBuf::new(),
             transfers: true,
-            cross_check_sources: true,
             player_data: true,
             update_stats: true,
             create_missing_players: true,
@@ -49,9 +40,7 @@ impl Default for UpdateOptions {
             lineups: true,
             preview: false,
             selected_clubs: None,
-            fallback_source: FallbackSource::Auto,
             manual_fotmob_ids: HashMap::new(),
-            custom_club_urls: HashMap::new(),
             max_clubs: None,
         }
     }
@@ -60,7 +49,6 @@ impl Default for UpdateOptions {
 impl UpdateOptions {
     pub fn is_full(&self) -> bool {
         self.transfers
-            && self.cross_check_sources
             && self.player_data
             && self.update_stats
             && self.create_missing_players
@@ -72,7 +60,6 @@ impl UpdateOptions {
 
     pub fn set_full(&mut self, enabled: bool) {
         self.transfers = enabled;
-        self.cross_check_sources = enabled;
         self.player_data = enabled;
         self.update_stats = enabled;
         self.create_missing_players = enabled;

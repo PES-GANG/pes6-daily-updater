@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use pes6_engine::{
-    FallbackSource, ProgressEvent, RunReport, UpdateOptions, backups_dir, discover_option_files,
+    ProgressEvent, RunReport, UpdateOptions, backups_dir, discover_option_files,
     load_manual_fotmob_ids, parse_fotmob_id_input, preview_fotmob_matches, save_manual_fotmob_ids,
 };
 use pes6_save::{OptionFile, Pes6LeagueClub, Pes6LeagueGroup};
@@ -163,20 +163,12 @@ impl Pes6App {
             Some(ids)
         };
         let mut manual_fotmob_ids = HashMap::new();
-        let mut custom_club_urls = HashMap::new();
         for (&club_idx, raw) in &self.custom_inputs {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Some(fm_id) = parse_fotmob_id_input(trimmed) {
+            if let Some(fm_id) = parse_fotmob_id_input(raw) {
                 manual_fotmob_ids.insert(club_idx, fm_id);
-            } else {
-                custom_club_urls.insert(club_idx, trimmed.to_owned());
             }
         }
         self.options.manual_fotmob_ids = manual_fotmob_ids;
-        self.options.custom_club_urls = custom_club_urls;
 
         let progress = Arc::new(Mutex::new(ProgressEvent {
             stage: "Iniciando".to_owned(),
@@ -310,10 +302,6 @@ impl eframe::App for Pes6App {
                                 "Traspasos y altas/bajas de plantillas",
                             );
                             ui.checkbox(
-                                &mut self.options.cross_check_sources,
-                                "Contrastar con otras fuentes (Transfermarkt, Wikipedia, Sofascore, BeSoccer, Soccerway, Sortitoutsi)",
-                            );
-                            ui.checkbox(
                                 &mut self.options.player_data,
                                 "Actualizar datos de jugadores (edad, altura, nacionalidad, posiciones)",
                             );
@@ -334,33 +322,6 @@ impl eframe::App for Pes6App {
                             );
                         });
                     }
-
-                    // Fallback source selector when a club is NOT in FotMob
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("Si un club no existe en FotMob:").strong(),
-                        );
-                        egui::ComboBox::from_id_salt("fallback_source_combo")
-                            .selected_text(self.options.fallback_source.label())
-                            .width(380.0)
-                            .show_ui(ui, |ui| {
-                                for src in [
-                                    FallbackSource::Auto,
-                                    FallbackSource::WikipediaEs,
-                                    FallbackSource::WikipediaEn,
-                                    FallbackSource::Transfermarkt,
-                                    FallbackSource::BeSoccer,
-                                    FallbackSource::None,
-                                ] {
-                                    ui.selectable_value(
-                                        &mut self.options.fallback_source,
-                                        src,
-                                        src.label(),
-                                    );
-                                }
-                            });
-                    });
 
                     // Club selector (By League or Exact Editor Order [000..139])
                     ui.add_space(6.0);
@@ -491,8 +452,8 @@ impl eframe::App for Pes6App {
                                                         self.custom_inputs.entry(id).or_default();
                                                     let resp = ui.add(
                                                         egui::TextEdit::singleline(entry)
-                                                            .desired_width(155.0)
-                                                            .hint_text("ID FotMob o URL..."),
+                                                            .desired_width(140.0)
+                                                            .hint_text("ID FotMob o link..."),
                                                     );
                                                     if resp.changed() {
                                                         let key =
@@ -582,7 +543,6 @@ impl eframe::App for Pes6App {
                                                 });
                                                 for item in &matching {
                                                     let id = item.club.index;
-                                                    let has_fm = fm_map.contains_key(&id);
                                                     ui.horizontal(|ui| {
                                                         let mut checked = self
                                                             .selected_club_ids

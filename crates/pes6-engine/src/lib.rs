@@ -1,13 +1,11 @@
 //! PES 6 Daily Edit engine: club/player matching, live FotMob scraping, and Option File updates.
 
 pub mod config;
-pub mod fallback_sources;
 pub mod matcher;
 pub mod paths;
 pub mod pipeline;
 
 pub use config::{ProgressEvent, RunReport, UpdateOptions};
-pub use fallback_sources::FallbackSource;
 pub use paths::{
     app_data_dir, backups_dir, discover_option_files, load_manual_fotmob_ids,
     parse_fotmob_id_input, reports_dir, save_manual_fotmob_ids,
