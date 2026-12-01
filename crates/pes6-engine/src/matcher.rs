@@ -1,0 +1,333 @@
+//! Club and player matching between PES 6 Option File records and FotMob live data.
+
+use std::collections::HashMap;
+
+use fl_sources::model::SquadMember;
+use fl_sources::team_index::TeamEntry;
+use pes6_save::{Pes6Club, Pes6Player, Pes6Position, parse_nation_id};
+
+/// Normalize well-known PES 6 / patch club abbreviations to full canonical names.
+fn expand_club_alias(raw: &str) -> String {
+    let key = fl_text::fold_text(&raw.replace('-', " "));
+    let expanded = match key.as_str() {
+        "man utd" | "man united" | "manchester utd" | "man red" => "manchester united",
+        "man city" | "man blue" => "manchester city",
+        "west midlands village" => "aston villa",
+        "london fc" => "chelsea",
+        "merseyside red" => "liverpool",
+        "merseyside blue" => "everton",
+        "west london white" => "fulham",
+        "north east london" | "spurs" | "tottenham" => "tottenham hotspur",
+        "east london" | "west ham" => "west ham united",
+        "tyneside" | "newcastle" => "newcastle united",
+        "teesside" => "middlesbrough",
+        "south east london reds" => "charlton athletic",
+        "lancashire" => "blackburn rovers",
+        "lancashire athletic" => "wigan athletic",
+        "middlebrook" => "bolton wanderers",
+        "pompy" => "portsmouth",
+        "berkshire blues" => "reading",
+        "south yorkshire" => "sheffield united",
+        "hertfordshire" => "watford",
+        "wolves" => "wolverhampton wanderers",
+        "nottm forest" | "nott forest" => "nottingham forest",
+        "brighton" => "brighton and hove albion",
+        "sheff utd" | "sheffield utd" => "sheffield united",
+        "leeds" => "leeds united",
+        "leicester" => "leicester city",
+        "psg" | "paris sg" => "paris saint germain",
+        "om" | "marseille" => "olympique de marseille",
+        "ol" | "lyon" => "olympique lyonnais",
+        "inter" | "inter milan" | "inter milano" | "inter de milan" => "inter",
+        "ac milan" | "milan" => "milan",
+        "juve" | "juventus" => "juventus",
+        "napoli" => "napoli",
+        "roma" | "as roma" => "roma",
+        "lazio" | "ss lazio" => "lazio",
+        "club brujas" | "club brujas kv" => "club brugge",
+        "sporting lisboa" | "sporting" | "sporting cp" | "sporting lisbon" => "sporting cp",
+        "everton de vina del mar" => "everton cd",
+        "estudiantes lp" => "estudiantes",
+        "estudiantes rio cuarto" => "estudiantes de rio cuarto",
+        "gimnasia y esgrima lp" => "gimnasia lp",
+        "tigre tbd" => "tigre",
+        "villareal" => "villarreal",
+        "rc deportivo" => "deportivo la coruna",
+        "real racing club" => "racing santander",
+        "univesidad catolica" => "universidad catolica",
+        "liga de quito" | "ldu quito" => "ldu de quito",
+        "club olimpia" => "olimpia",
+        "america" => "club america",
+        "barcelona sporting club" => "barcelona sc",
+        "provincial curico unido" => "curico unido",
+        "san luis de quillota" => "san luis",
+        "rangers de talca" => "rangers",
+        "trasandino de los andes" => "trasandino",
+        "atletico" | "atletico madrid" | "atl madrid" => "atletico madrid",
+        "athletic" | "athletic bilbao" | "ath bilbao" => "athletic club",
+        "real sociedad" | "r sociedad" => "real sociedad",
+        "real betis" | "betis" => "real betis",
+        "bayern" | "bayern munich" | "bayern munchen" => "bayern munchen",
+        "dortmund" | "bvb" | "borussia dortmund" => "borussia dortmund",
+        "leverkusen" | "bayer leverkusen" => "bayer leverkusen",
+        "rb leipzig" | "leipzig" => "rb leipzig",
+        "gladbach" | "m gladbach" => "borussia monchengladbach",
+        "frankfurt" | "eintracht" => "eintracht frankfurt",
+        "porto" | "fc porto" => "fc porto",
+        "benfica" | "sl benfica" => "benfica",
+        "ajax" | "afc ajax" => "ajax",
+        "psv" | "psv eindhoven" => "psv eindhoven",
+        "feyenoord" => "feyenoord",
+        "boca" | "boca jrs" | "boca juniors" => "boca juniors",
+        "river" | "river plate" => "river plate",
+        "flamengo" | "cr flamengo" => "flamengo",
+        "palmeiras" | "se palmeiras" => "palmeiras",
+        "sao paulo" | "sao paulo fc" => "sao paulo",
+        "corinthians" => "corinthians",
+        "inter miami" => "inter miami cf",
+        "al nassr" => "al nassr fc",
+        "al hilal" => "al hilal",
+        other => other,
+    };
+    fl_text::clean_club_name(expanded)
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchedClub {
+    pub pes6_club: Pes6Club,
+    pub fotmob_id: i64,
+    pub fotmob_name: String,
+    pub score: f64,
+}
+
+/// Match PES 6 clubs (up to 140) against the FotMob club catalog.
+pub fn match_clubs(clubs: &[Pes6Club], catalog: &[TeamEntry]) -> Vec<MatchedClub> {
+    // Pre-clean senior FotMob catalog entries
+    let cleaned_catalog: Vec<(&TeamEntry, String, String)> = catalog
+        .iter()
+        .filter(|e| !fl_text::has_non_senior_marker(&e.name))
+        .map(|e| {
+            let folded = fl_text::fold_text(&e.name);
+            let clean = fl_text::clean_club_name(&e.name);
+            (e, folded, clean)
+        })
+        .collect();
+
+    // Fast exact lookup map by cleaned club name
+    let mut exact_map: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (idx, (_, _, clean)) in cleaned_catalog.iter().enumerate() {
+        if !clean.is_empty() {
+            exact_map.entry(clean.as_str()).or_default().push(idx);
+        }
+    }
+
+    let mut matched = Vec::new();
+    let mut used_fotmob_ids = std::collections::HashSet::new();
+
+    for club in clubs {
+        let raw_name = club.name.trim();
+        if raw_name.is_empty()
+            || raw_name.eq_ignore_ascii_case("empty")
+            || raw_name.starts_with("Team ")
+            || raw_name.starts_with("Edited ")
+            || raw_name.starts_with("WE United")
+            || raw_name.starts_with("PES United")
+        {
+            continue;
+        }
+        let target_clean = expand_club_alias(raw_name);
+        if target_clean.len() < 3 {
+            continue;
+        }
+
+        // 1. Exact cleaned name match (prefer lowest FotMob ID = oldest/primary top-flight club)
+        if let Some(indices) = exact_map.get(target_clean.as_str()) {
+            if let Some(&best_i) = indices
+                .iter()
+                .filter(|&&i| !used_fotmob_ids.contains(&cleaned_catalog[i].0.fotmob_id))
+                .min_by_key(|&&i| cleaned_catalog[i].0.fotmob_id)
+            {
+                let entry = cleaned_catalog[best_i].0;
+                used_fotmob_ids.insert(entry.fotmob_id);
+                matched.push(MatchedClub {
+                    pes6_club: club.clone(),
+                    fotmob_id: entry.fotmob_id,
+                    fotmob_name: entry.name.clone(),
+                    score: 100.0,
+                });
+                continue;
+            }
+        }
+
+        // 2. Fuzzy match with high threshold (>= 88.0)
+        let mut best: Option<(usize, f64)> = None;
+        for (idx, (entry, _, clean)) in cleaned_catalog.iter().enumerate() {
+            if clean.is_empty() || used_fotmob_ids.contains(&entry.fotmob_id) {
+                continue;
+            }
+            // Quick length guard
+            if clean.len().abs_diff(target_clean.len()) > 14 {
+                continue;
+            }
+            let ratio = fl_text::fuzz::ratio(&target_clean, clean);
+            let token = fl_text::fuzz::token_set_ratio(&target_clean, clean);
+            let score = ratio * 0.6 + token * 0.4;
+            if score >= 88.0 {
+                let is_better = match best {
+                    None => true,
+                    Some((prev_idx, prev_score)) => {
+                        score > prev_score + 0.5
+                            || ((score - prev_score).abs() <= 0.5
+                                && entry.fotmob_id < cleaned_catalog[prev_idx].0.fotmob_id)
+                    }
+                };
+                if is_better {
+                    best = Some((idx, score));
+                }
+            }
+        }
+
+        if let Some((best_i, score)) = best {
+            let entry = cleaned_catalog[best_i].0;
+            used_fotmob_ids.insert(entry.fotmob_id);
+            matched.push(MatchedClub {
+                pes6_club: club.clone(),
+                fotmob_id: entry.fotmob_id,
+                fotmob_name: entry.name.clone(),
+                score,
+            });
+        }
+    }
+
+    matched
+}
+
+/// Pre-indexed player table for fast matching across all ~5,183 PES 6 players.
+pub struct PlayerIndex {
+    pub players: Vec<IndexedPlayer>,
+}
+
+pub struct IndexedPlayer {
+    pub player: Pes6Player,
+    pub folded_name: String,
+    pub folded_shirt: String,
+    pub surname: String,
+    pub initial: Option<char>,
+    pub club_idx: Option<usize>,
+}
+
+impl PlayerIndex {
+    pub fn build(players: Vec<Pes6Player>, player_clubs: &HashMap<u16, usize>) -> Self {
+        let indexed = players
+            .into_iter()
+            .filter(|p| !p.is_unused_slot())
+            .map(|p| {
+                let folded_name = fl_text::fold_text(&p.name);
+                let folded_shirt = fl_text::fold_text(&p.shirt_name);
+                let tokens: Vec<&str> = folded_name.split_whitespace().collect();
+                let surname = tokens.last().copied().unwrap_or("").to_owned();
+                let initial = tokens.first().and_then(|t| t.chars().next());
+                let club_idx = player_clubs.get(&p.id).copied();
+                IndexedPlayer {
+                    player: p,
+                    folded_name,
+                    folded_shirt,
+                    surname,
+                    initial,
+                    club_idx,
+                }
+            })
+            .collect();
+        Self { players: indexed }
+    }
+
+    /// Match a FotMob `SquadMember` to the best PES 6 player ID (if confident).
+    pub fn match_member(
+        &self,
+        member: &SquadMember,
+        target_club_idx: usize,
+        already_claimed: &std::collections::HashSet<u16>,
+    ) -> Option<u16> {
+        let target_folded = fl_text::fold_text(&member.player_name);
+        if target_folded.len() < 2 {
+            return None;
+        }
+        let tokens: Vec<&str> = target_folded.split_whitespace().collect();
+        let target_surname = tokens.last().copied().unwrap_or("");
+        let target_initial = tokens.first().and_then(|t| t.chars().next());
+        let target_nat = parse_nation_id(&member.nationality);
+        let target_pos = Pes6Position::from_modern_label(&member.position);
+
+        let mut best: Option<(u16, f64)> = None;
+
+        for item in &self.players {
+            if already_claimed.contains(&item.player.id) {
+                continue;
+            }
+            // Compute name similarity
+            let name_score = if item.folded_name == target_folded {
+                100.0
+            } else if !target_surname.is_empty()
+                && item.surname == target_surname
+                && (item.initial == target_initial || item.folded_name == target_surname)
+            {
+                // Very common in PES 6 ("J. Bellingham" vs "Jude Bellingham", or "Bellingham")
+                if item.initial == target_initial && tokens.len() >= 2 {
+                    95.0
+                } else {
+                    84.0
+                }
+            } else if !item.folded_shirt.is_empty()
+                && !target_surname.is_empty()
+                && item.folded_shirt == target_surname
+            {
+                80.0
+            } else {
+                let r = fl_text::fuzz::token_set_ratio(&target_folded, &item.folded_name);
+                if r < 76.0 {
+                    continue;
+                }
+                r
+            };
+
+            let mut score = name_score;
+
+            // Context bonuses / penalties
+            if item.club_idx == Some(target_club_idx) {
+                score += 18.0;
+            }
+            if let Some(nat) = target_nat {
+                if item.player.nationality_id == nat {
+                    score += 10.0;
+                } else if name_score < 95.0 {
+                    score -= 6.0;
+                }
+            }
+            if member.age >= 15 && member.age <= 46 {
+                let age_diff = item.player.age.abs_diff(member.age as u8);
+                if age_diff <= 1 {
+                    score += 8.0;
+                } else if age_diff <= 3 {
+                    score += 3.0;
+                } else if age_diff >= 7 && name_score < 98.0 {
+                    score -= 12.0;
+                }
+            }
+            if let Some(pos) = target_pos {
+                if pos.is_goalkeeper() != item.player.reg_pos.is_goalkeeper() {
+                    score -= 35.0; // Never match an outfield player to a GK
+                } else if item.player.positions.contains(&pos) {
+                    score += 6.0;
+                }
+            }
+
+            if score >= 94.0 {
+                if best.is_none_or(|(_, prev)| score > prev) {
+                    best = Some((item.player.id, score));
+                }
+            }
+        }
+
+        best.map(|(id, _)| id)
+    }
+}

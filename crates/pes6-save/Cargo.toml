@@ -1,0 +1,15 @@
+[package]
+name = "pes6-save"
+description = "PES 6 PC Option File (KONAMI-WIN32PES6OPT) binary reader, editor, and validator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+fl-text.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,36 @@
+# Rust
+/target/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Project
+backups/
+output/
+state/
+storage/
+*.log
+data/transfer_log.jsonl
+.*.lock
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Reference
+reference/
+
+# Agent work artifacts
+.superpowers/
+MEMORY.md
+.worktrees/
+.codegraph
+docs/
+
+# Local-only test data (fixtures, goldens, cassettes, corpora, the owner's own
+# save, snapshot baselines): never committed; tests skip when absent
+/testdata/
+crates/fl-app/tests/snapshots/

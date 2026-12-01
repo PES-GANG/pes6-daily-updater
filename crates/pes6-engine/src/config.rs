@@ -1,0 +1,192 @@
+//! Configuration, progress callbacks, and result report types for PES 6 Daily Edit.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateOptions {
+    pub save_path: PathBuf,
+    pub transfers: bool,
+    pub cross_check_sources: bool,
+    pub player_data: bool,
+    pub create_missing_players: bool,
+    pub shirt_numbers: bool,
+    pub captains: bool,
+    pub formations: bool,
+    pub lineups: bool,
+    pub preview: bool,
+    /// Optional limit on number of clubs to process (None = all matched clubs).
+    pub max_clubs: Option<usize>,
+}
+
+impl Default for UpdateOptions {
+    fn default() -> Self {
+        Self {
+            save_path: PathBuf::new(),
+            transfers: true,
+            cross_check_sources: true,
+            player_data: true,
+            create_missing_players: true,
+            shirt_numbers: true,
+            captains: true,
+            formations: true,
+            lineups: true,
+            preview: false,
+            max_clubs: None,
+        }
+    }
+}
+
+impl UpdateOptions {
+    pub fn is_full(&self) -> bool {
+        self.transfers
+            && self.cross_check_sources
+            && self.player_data
+            && self.create_missing_players
+            && self.shirt_numbers
+            && self.captains
+            && self.formations
+            && self.lineups
+    }
+
+    pub fn set_full(&mut self, enabled: bool) {
+        self.transfers = enabled;
+        self.cross_check_sources = enabled;
+        self.player_data = enabled;
+        self.create_missing_players = enabled;
+        self.shirt_numbers = enabled;
+        self.captains = enabled;
+        self.formations = enabled;
+        self.lineups = enabled;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProgressEvent {
+    pub stage: String,
+    pub detail: String,
+    pub current: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RunReport {
+    pub preview: bool,
+    pub save_path: PathBuf,
+    pub backup_path: Option<PathBuf>,
+    pub report_path: Option<PathBuf>,
+    pub total_clubs_in_save: usize,
+    pub matched_clubs: usize,
+    pub scraped_clubs: usize,
+    pub sources_summary: Vec<String>,
+    pub corroborated_transfers: Vec<String>,
+    pub transfers_applied: Vec<String>,
+    pub players_updated: Vec<String>,
+    pub players_created: Vec<String>,
+    pub shirts_updated: usize,
+    pub captains_updated: Vec<String>,
+    pub formations_updated: Vec<String>,
+    pub lineups_optimized: usize,
+    pub skipped_items: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl RunReport {
+    pub fn render_text(&self) -> String {
+        let mut out = String::new();
+        let mode = if self.preview {
+            "PREVIEW (no changes written)"
+        } else {
+            "APPLIED"
+        };
+        out.push_str(&format!("PES 6 Daily Edit Report — {mode}\n"));
+        out.push_str(&format!("Option File: {}\n", self.save_path.display()));
+        if let Some(ref b) = self.backup_path {
+            out.push_str(&format!("Backup:      {}\n", b.display()));
+        }
+        out.push_str(&format!(
+            "Clubs:       {}/{} matched, {} updated from live data\n",
+            self.matched_clubs, self.total_clubs_in_save, self.scraped_clubs
+        ));
+        out.push_str(&format!(
+            "Summary:     {} transfers ({} cross-checked), {} players updated, {} players created, {} shirts, {} captains, {} formations, {} lineups\n\n",
+            self.transfers_applied.len(),
+            self.corroborated_transfers.len(),
+            self.players_updated.len(),
+            self.players_created.len(),
+            self.shirts_updated,
+            self.captains_updated.len(),
+            self.formations_updated.len(),
+            self.lineups_optimized,
+        ));
+
+        if !self.sources_summary.is_empty() {
+            out.push_str("=== SOURCES CONSULTED ===\n");
+            for line in &self.sources_summary {
+                out.push_str(&format!("  @ {line}\n"));
+            }
+            out.push('\n');
+        }
+        if !self.corroborated_transfers.is_empty() {
+            out.push_str(&format!(
+                "=== MULTI-SOURCE RECONCILED TRANSFERS ({}) ===\n",
+                self.corroborated_transfers.len()
+            ));
+            for line in &self.corroborated_transfers {
+                out.push_str(&format!("  ✔ {line}\n"));
+            }
+            out.push('\n');
+        }
+
+        if !self.transfers_applied.is_empty() {
+            out.push_str(&format!("=== TRANSFERS ({}) ===\n", self.transfers_applied.len()));
+            for line in &self.transfers_applied {
+                out.push_str(&format!("  + {line}\n"));
+            }
+            out.push('\n');
+        }
+        if !self.players_created.is_empty() {
+            out.push_str(&format!("=== NEW PLAYERS CREATED ({}) ===\n", self.players_created.len()));
+            for line in &self.players_created {
+                out.push_str(&format!("  * {line}\n"));
+            }
+            out.push('\n');
+        }
+        if !self.players_updated.is_empty() {
+            out.push_str(&format!("=== PLAYER DATA UPDATED ({}) ===\n", self.players_updated.len()));
+            for line in &self.players_updated {
+                out.push_str(&format!("  ~ {line}\n"));
+            }
+            out.push('\n');
+        }
+        if !self.formations_updated.is_empty() {
+            out.push_str(&format!("=== FORMATIONS ({}) ===\n", self.formations_updated.len()));
+            for line in &self.formations_updated {
+                out.push_str(&format!("  # {line}\n"));
+            }
+            out.push('\n');
+        }
+        if !self.captains_updated.is_empty() {
+            out.push_str(&format!("=== CAPTAINS ({}) ===\n", self.captains_updated.len()));
+            for line in &self.captains_updated {
+                out.push_str(&format!("  C {line}\n"));
+            }
+            out.push('\n');
+        }
+        if !self.skipped_items.is_empty() {
+            out.push_str(&format!("=== SKIPPED ({}) ===\n", self.skipped_items.len()));
+            for line in &self.skipped_items {
+                out.push_str(&format!("  - {line}\n"));
+            }
+            out.push('\n');
+        }
+        if !self.warnings.is_empty() {
+            out.push_str(&format!("=== WARNINGS ({}) ===\n", self.warnings.len()));
+            for line in &self.warnings {
+                out.push_str(&format!("  ! {line}\n"));
+            }
+        }
+        out
+    }
+}

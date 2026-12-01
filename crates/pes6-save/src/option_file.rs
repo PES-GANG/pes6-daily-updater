@@ -1,0 +1,264 @@
+//! High-level PES 6 PC Option File handle with validation, safe saving, and free-slot allocation.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use thiserror::Error;
+
+use crate::club::{CLUB_TOTAL, Pes6Club, read_all_clubs};
+use crate::constants::OF_BYTE_LENGTH;
+use crate::crypto::{decrypt_pc_option_file, encrypt_pc_option_file, verify_checksums, xor_pc_layer};
+use crate::formation;
+use crate::player::{
+    NewPlayerSpec, PLAYER_FIRST_EDIT, PLAYER_FIRST_UNUSED, PLAYER_LAST_EDIT_EXCL,
+    PLAYER_TOTAL_STD, Pes6Player, PlayerBioUpdate, all_player_ids, initialize_new_player,
+    player_address, update_player_bio,
+};
+use crate::squad::{self, SquadEntry};
+
+#[derive(Debug, Error)]
+pub enum SaveError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid Option File size: expected {expected} bytes, got {actual} bytes")]
+    InvalidSize { expected: usize, actual: usize },
+    #[error("Option File checksum mismatch in block {0}")]
+    BadChecksum(usize),
+    #[error("validation failed: {0}")]
+    Validation(String),
+}
+
+pub struct OptionFile {
+    pub data: Vec<u8>,
+}
+
+impl OptionFile {
+    /// Load and decrypt a PES 6 PC Option File (`KONAMI-WIN32PES6OPT` / `KONAMI-WIN32WEXUOPT`).
+    pub fn load(path: &Path) -> Result<Self, SaveError> {
+        let mut data = std::fs::read(path)?;
+        if data.len() != OF_BYTE_LENGTH {
+            return Err(SaveError::InvalidSize {
+                expected: OF_BYTE_LENGTH,
+                actual: data.len(),
+            });
+        }
+        // Check checksums after removing PC XOR layer
+        xor_pc_layer(&mut data);
+        if let Err(block) = verify_checksums(&data) {
+            return Err(SaveError::BadChecksum(block));
+        }
+        crate::crypto::decrypt_blocks(&mut data);
+        Ok(Self { data })
+    }
+
+    /// Construct from already-encrypted raw PC bytes (useful for tests).
+    pub fn from_encrypted_bytes(mut bytes: Vec<u8>) -> Result<Self, SaveError> {
+        if bytes.len() != OF_BYTE_LENGTH {
+            return Err(SaveError::InvalidSize {
+                expected: OF_BYTE_LENGTH,
+                actual: bytes.len(),
+            });
+        }
+        decrypt_pc_option_file(&mut bytes);
+        Ok(Self { data: bytes })
+    }
+
+    /// Validate structural integrity before saving.
+    pub fn validate(&self) -> Result<(), SaveError> {
+        if self.data.len() != OF_BYTE_LENGTH {
+            return Err(SaveError::InvalidSize {
+                expected: OF_BYTE_LENGTH,
+                actual: self.data.len(),
+            });
+        }
+        for c in 0..CLUB_TOTAL {
+            let entries = squad::read_club_squad(&self.data, c);
+            let mut seen = HashSet::new();
+            for e in &entries {
+                if player_address(e.player_id).is_none() {
+                    return Err(SaveError::Validation(format!(
+                        "club {c} references invalid player id {}",
+                        e.player_id
+                    )));
+                }
+                if !seen.insert(e.player_id) {
+                    return Err(SaveError::Validation(format!(
+                        "club {c} has duplicate player id {}",
+                        e.player_id
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Encrypt, recalculate checksums, and write to `path` atomically.
+    pub fn save(&self, path: &Path) -> Result<(), SaveError> {
+        self.validate()?;
+        let mut out = self.data.clone();
+        encrypt_pc_option_file(&mut out);
+
+        // Atomic write via temp file in the same directory
+        let tmp = path.with_extension("pes6tmp");
+        std::fs::write(&tmp, &out)?;
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    pub fn clubs(&self) -> Vec<Pes6Club> {
+        read_all_clubs(&self.data)
+    }
+
+    pub fn players(&self) -> Vec<Pes6Player> {
+        all_player_ids()
+            .filter_map(|id| Pes6Player::read(&self.data, id))
+            .collect()
+    }
+
+    pub fn player(&self, id: u16) -> Option<Pes6Player> {
+        Pes6Player::read(&self.data, id)
+    }
+
+    pub fn club_squad(&self, club_idx: usize) -> Vec<SquadEntry> {
+        squad::read_club_squad(&self.data, club_idx)
+    }
+
+    pub fn find_player_club(&self, player_id: u16) -> Option<usize> {
+        squad::find_player_club(&self.data, player_id)
+    }
+
+    /// Collect all player IDs currently registered in any club.
+    pub fn registered_club_players(&self) -> HashSet<u16> {
+        let mut set = HashSet::new();
+        for c in 0..CLUB_TOTAL {
+            for e in squad::read_club_squad(&self.data, c) {
+                set.insert(e.player_id);
+            }
+        }
+        set
+    }
+
+    /// Collect all player IDs currently registered in any national team (`0..64`).
+    pub fn registered_national_players(&self) -> HashSet<u16> {
+        let mut set = HashSet::new();
+        for team in 0..64usize {
+            let base = squad::SLOT23_ADDR + team * 23 * 2;
+            for p in 0..23usize {
+                let a = base + p * 2;
+                let pid = u16::from_le_bytes([self.data[a], self.data[a + 1]]);
+                if pid != 0 {
+                    set.insert(pid);
+                }
+            }
+        }
+        set
+    }
+
+    /// Count how many slots are available for creating new players (unnamed unused/edit slots,
+    /// plus unattached overflow slots in `4784..=4999` and `32768..32952`).
+    pub fn available_creation_slots(&self) -> usize {
+        let mut busy = self.registered_club_players();
+        busy.extend(self.registered_national_players());
+        (PLAYER_FIRST_UNUSED..=PLAYER_TOTAL_STD)
+            .chain(PLAYER_FIRST_EDIT..PLAYER_LAST_EDIT_EXCL)
+            .filter(|id| !busy.contains(id))
+            .count()
+    }
+
+    /// Find a free/unused player slot to create a missing player.
+    /// Priority:
+    /// 1. Unnamed/unused slots in `4784..=4999` and `32768..32952`.
+    /// 2. Any unattached slot in `4784..=4999` or `32768..32952` (not in any club or national team).
+    /// 3. Any unattached club-range Free Agent (`1473..4414`, not in any club or national team).
+    pub fn find_free_player_slot(&self) -> Option<u16> {
+        let mut busy = self.registered_club_players();
+        busy.extend(self.registered_national_players());
+
+        let overflow = (PLAYER_FIRST_UNUSED..=PLAYER_TOTAL_STD)
+            .chain(PLAYER_FIRST_EDIT..PLAYER_LAST_EDIT_EXCL);
+
+        // Pass 1: truly unnamed/unused overflow slots
+        for id in overflow.clone() {
+            if busy.contains(&id) {
+                continue;
+            }
+            if let Some(p) = Pes6Player::read(&self.data, id) {
+                if p.is_unused_slot() {
+                    return Some(id);
+                }
+            }
+        }
+
+        // Pass 2: unattached overflow/edit slots (common in heavily patched OFs like PECH26)
+        for id in overflow {
+            if !busy.contains(&id) {
+                return Some(id);
+            }
+        }
+
+        // Pass 3: unattached Free Agent slots (avoiding classic/ML/shop ranges)
+        for id in 1473..4414u16 {
+            if !busy.contains(&id) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// Create a new player in a free slot and return their assigned player ID.
+    pub fn create_player(&mut self, spec: &NewPlayerSpec) -> Option<u16> {
+        let id = self.find_free_player_slot()?;
+        if initialize_new_player(&mut self.data, id, spec) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    /// Update an existing player's biographical/position data.
+    pub fn update_player_bio(&mut self, id: u16, upd: &PlayerBioUpdate) -> bool {
+        update_player_bio(&mut self.data, id, upd)
+    }
+
+    /// Transfer `player_id` to `to_club` (removing them from their previous club if any).
+    pub fn transfer_player(
+        &mut self,
+        player_id: u16,
+        to_club: usize,
+        preferred_shirt: Option<u8>,
+    ) -> bool {
+        if let Some(prev) = squad::find_player_club(&self.data, player_id) {
+            if prev == to_club {
+                if let Some(shirt) = preferred_shirt {
+                    squad::set_player_shirt_number(&mut self.data, to_club, player_id, shirt);
+                }
+                return true;
+            }
+            squad::remove_player_from_club(&mut self.data, prev, player_id);
+        }
+        squad::add_player_to_club(&mut self.data, to_club, player_id, preferred_shirt)
+    }
+
+    pub fn release_player(&mut self, club_idx: usize, player_id: u16) -> bool {
+        squad::remove_player_from_club(&mut self.data, club_idx, player_id)
+    }
+
+    pub fn set_shirt_number(&mut self, club_idx: usize, player_id: u16, shirt: u8) -> bool {
+        squad::set_player_shirt_number(&mut self.data, club_idx, player_id, shirt)
+    }
+
+    pub fn set_captain(&mut self, club_idx: usize, player_id: u16) -> bool {
+        formation::set_club_captain(&mut self.data, club_idx, player_id)
+    }
+
+    pub fn apply_formation(&mut self, club_idx: usize, formation_name: &str) -> bool {
+        formation::apply_club_formation(&mut self.data, club_idx, formation_name)
+    }
+
+    pub fn optimize_lineup(&mut self, club_idx: usize, preferred_captain: Option<u16>) -> bool {
+        formation::optimize_club_lineup(&mut self.data, club_idx, preferred_captain)
+    }
+}

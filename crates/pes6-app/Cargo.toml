@@ -1,0 +1,22 @@
+[package]
+name = "pes6-app"
+description = "PES 6 Daily Edit: desktop app and command line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "PES6DailyEdit"
+path = "src/main.rs"
+
+[dependencies]
+pes6-engine.workspace = true
+pes6-save.workspace = true
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+rfd = "0.15"
+opener = "0.7"
+tokio.workspace = true
+tracing.workspace = true
