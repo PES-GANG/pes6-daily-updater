@@ -462,25 +462,47 @@ impl eframe::App for Pes6App {
                                                     .get(&id)
                                                     .and_then(|s| parse_fotmob_id_input(s))
                                                 {
-                                                    ui.label(
-                                                        egui::RichText::new(format!(
-                                                            "★ Manual #{manual_id}"
-                                                        ))
-                                                        .small()
-                                                        .color(egui::Color32::from_rgb(
-                                                            100, 195, 255,
-                                                        )),
+                                                    let url = format!(
+                                                        "https://www.fotmob.com/teams/{manual_id}/overview"
                                                     );
-                                                } else if let Some(&(fm_id, _)) = fm_map.get(&id) {
-                                                    ui.label(
-                                                        egui::RichText::new(format!(
-                                                            "✓ FotMob #{fm_id}"
-                                                        ))
-                                                        .small()
-                                                        .color(egui::Color32::from_rgb(
-                                                            100, 210, 120,
-                                                        )),
+                                                    let link = ui
+                                                        .link(
+                                                            egui::RichText::new(format!(
+                                                                "★ Manual #{manual_id}"
+                                                            ))
+                                                            .small()
+                                                            .color(egui::Color32::from_rgb(
+                                                                100, 195, 255,
+                                                            )),
+                                                        )
+                                                        .on_hover_text(format!(
+                                                            "Click para verificar en FotMob:\n{url}"
+                                                        ));
+                                                    if link.clicked() {
+                                                        let _ = opener::open(&url);
+                                                    }
+                                                } else if let Some((fm_id, fm_name)) =
+                                                    fm_map.get(&id)
+                                                {
+                                                    let url = format!(
+                                                        "https://www.fotmob.com/teams/{fm_id}/overview"
                                                     );
+                                                    let link = ui
+                                                        .link(
+                                                            egui::RichText::new(format!(
+                                                                "✓ FotMob #{fm_id}"
+                                                            ))
+                                                            .small()
+                                                            .color(egui::Color32::from_rgb(
+                                                                100, 210, 120,
+                                                            )),
+                                                        )
+                                                        .on_hover_text(format!(
+                                                            "FotMob: {fm_name}\nClick para abrir:\n{url}"
+                                                        ));
+                                                    if link.clicked() {
+                                                        let _ = opener::open(&url);
+                                                    }
                                                 } else if item.player_count > 0 {
                                                     ui.label(
                                                         egui::RichText::new("⚠ Sin FotMob")
@@ -609,27 +631,47 @@ impl eframe::App for Pes6App {
                                                             .get(&id)
                                                             .and_then(|s| parse_fotmob_id_input(s))
                                                         {
-                                                            ui.label(
-                                                                egui::RichText::new(format!(
-                                                                    "★ Manual #{manual_id}"
-                                                                ))
-                                                                .small()
-                                                                .color(egui::Color32::from_rgb(
-                                                                    100, 195, 255,
-                                                                )),
+                                                            let url = format!(
+                                                                "https://www.fotmob.com/teams/{manual_id}/overview"
                                                             );
-                                                        } else if let Some(&(fm_id, _)) =
+                                                            let link = ui
+                                                                .link(
+                                                                    egui::RichText::new(format!(
+                                                                        "★ Manual #{manual_id}"
+                                                                    ))
+                                                                    .small()
+                                                                    .color(egui::Color32::from_rgb(
+                                                                        100, 195, 255,
+                                                                    )),
+                                                                )
+                                                                .on_hover_text(format!(
+                                                                    "Click para verificar en FotMob:\n{url}"
+                                                                ));
+                                                            if link.clicked() {
+                                                                let _ = opener::open(&url);
+                                                            }
+                                                        } else if let Some((fm_id, fm_name)) =
                                                             fm_map.get(&id)
                                                         {
-                                                            ui.label(
-                                                                egui::RichText::new(format!(
-                                                                    "✓ FotMob #{fm_id}"
-                                                                ))
-                                                                .small()
-                                                                .color(egui::Color32::from_rgb(
-                                                                    100, 210, 120,
-                                                                )),
+                                                            let url = format!(
+                                                                "https://www.fotmob.com/teams/{fm_id}/overview"
                                                             );
+                                                            let link = ui
+                                                                .link(
+                                                                    egui::RichText::new(format!(
+                                                                        "✓ FotMob #{fm_id}"
+                                                                    ))
+                                                                    .small()
+                                                                    .color(egui::Color32::from_rgb(
+                                                                        100, 210, 120,
+                                                                    )),
+                                                                )
+                                                                .on_hover_text(format!(
+                                                                    "FotMob: {fm_name}\nClick para abrir:\n{url}"
+                                                                ));
+                                                            if link.clicked() {
+                                                                let _ = opener::open(&url);
+                                                            }
                                                         } else {
                                                             ui.label(
                                                                 egui::RichText::new("⚠ Sin FotMob")
