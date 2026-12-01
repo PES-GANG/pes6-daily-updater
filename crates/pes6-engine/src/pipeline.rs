@@ -77,9 +77,13 @@ fn emit(cb: &Option<ProgressCallback>, stage: &str, detail: impl Into<String>, c
     }
 }
 
-/// Estimate a realistic PES 6 target overall (60..=90) from FotMob rating, market value,
-/// club average tier, and age.
+/// Estimate a realistic PES 6 target overall (56..=91) from FotMob rating, Transfermarkt
+/// country/division/minutes model (`estimated_ovr`), market value, club average tier, and age.
 fn estimate_target_overall(member: &SquadMember, club_tier: u8, age: u8) -> u8 {
+    // 0. Explicit model-estimated OVR (e.g. Transfermarkt country + division tier + minutes)
+    if let Some(ovr) = member.estimated_ovr {
+        return ovr.clamp(56, 91);
+    }
     // 1. FotMob season rating if available (e.g. 6.50..8.30)
     if let Some(r100) = member.rating_x100 {
         let r = f64::from(r100) / 100.0;
@@ -127,8 +131,9 @@ fn compute_stats_adjustment(
 ) -> Option<(StatsAdjustment, String)> {
     let has_rating = member.rating_x100.is_some();
     let has_value = member.transfer_value > 0;
+    let has_model = member.estimated_ovr.is_some();
     let has_perf = member.goals > 0 || member.assists > 0;
-    if !has_rating && !has_value && !has_perf {
+    if !has_rating && !has_value && !has_model && !has_perf {
         return None;
     }
 
@@ -148,6 +153,13 @@ fn compute_stats_adjustment(
             adj.core_delta = delta;
             let mv_m = member.transfer_value as f64 / 1_000_000.0;
             reason_parts.push(format!("val=€{mv_m:.1}M ({delta:+})"));
+        }
+    } else if let Some(target_ovr) = member.estimated_ovr {
+        let diff = i32::from(target_ovr) - i32::from(current_overall);
+        if diff.abs() >= 4 {
+            let delta = (diff / 3).clamp(-2, 2) as i8;
+            adj.core_delta = delta;
+            reason_parts.push(format!("tm_model=OVR {target_ovr} ({delta:+})"));
         }
     }
 
@@ -300,10 +312,8 @@ pub async fn run_update(
         all_matched.sort_by_key(|m| m.pes6_club.index);
     }
 
-    // Load user-imported SofaScore snapshots & explicit Transfermarkt URLs (take priority for those clubs)
-    let sofa_imports = crate::sofascore::load_sofascore_imports();
+    // Load explicit Transfermarkt URLs (take priority for those clubs)
     let tm_clubs = crate::transfermarkt::load_transfermarkt_clubs();
-    let mut sofa_selected: Vec<(usize, String, crate::sofascore::SofaScoreClubImport)> = Vec::new();
     let mut tm_selected: Vec<(usize, String, crate::transfermarkt::TransfermarktClubRef)> =
         Vec::new();
     let mut override_indices: HashSet<usize> = HashSet::new();
@@ -319,9 +329,6 @@ pub async fn run_update(
         if let Some(tm_ref) = tm_clubs.get(&key) {
             override_indices.insert(c.index);
             tm_selected.push((c.index, c.name.clone(), tm_ref.clone()));
-        } else if let Some(imp) = sofa_imports.get(&key) {
-            override_indices.insert(c.index);
-            sofa_selected.push((c.index, c.name.clone(), imp.clone()));
         }
     }
 
@@ -366,7 +373,7 @@ pub async fn run_update(
         unmatched_clubs.truncate(limit.saturating_sub(matched.len()));
     }
 
-    report.matched_clubs = matched.len() + sofa_selected.len() + tm_selected.len();
+    report.matched_clubs = matched.len() + tm_selected.len();
 
     let mut club_by_fotmob: HashMap<i64, (usize, String)> = matched
         .iter()
@@ -405,32 +412,6 @@ pub async fn run_update(
     } else {
         fl_sources::model::ScrapeResult::default()
     };
-
-    // Inject user-imported SofaScore clubs directly (no network request needed)
-    if !sofa_selected.is_empty() {
-        let count = sofa_selected.len();
-        for (club_idx, club_name, mut imp) in sofa_selected {
-            let synthetic_id = -((club_idx as i64) + 500_000);
-            imp.snapshot.team_id_fotmob = synthetic_id;
-            club_by_fotmob.insert(synthetic_id, (club_idx, club_name.clone()));
-            if let Some(cap) = imp.captain {
-                scrape.captain_updates.push(fl_sources::model::CaptainUpdate {
-                    club_name: club_name.clone(),
-                    team_id_fotmob: synthetic_id,
-                    player_name: cap,
-                    player_id_fotmob: None,
-                    age: 0,
-                    nationality: String::new(),
-                    source: "sofascore".to_owned(),
-                    source_url: imp.snapshot.source_url.clone(),
-                });
-            }
-            scrape.squad_snapshots.push(imp.snapshot);
-        }
-        report
-            .sources_summary
-            .push(format!("SofaScore (importado manualmente): {count} club(es)"));
-    }
 
     // Fetch explicit Transfermarkt clubs (squad stats + starters by minutes + expanded fixtures formation)
     if !tm_selected.is_empty() {
@@ -868,9 +849,7 @@ pub async fn run_update(
         }
 
         let source_label = if snap.source_url.contains("transfermarkt.") {
-            "Transfermarkt (minutos + fixtures)".to_owned()
-        } else if snap.source_url.contains("sofascore.com") {
-            "SofaScore (importado)".to_owned()
+            "Transfermarkt (país/división + minutos + fixtures)".to_owned()
         } else if snap.source_url.contains("fotmob.com") {
             "FotMob".to_owned()
         } else if snap.source_url.contains("api-sports.io") {

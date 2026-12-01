@@ -377,6 +377,7 @@ pub(crate) fn extract_squad_members(
                 ycards: non_negative_u32(int_or_zero(raw_member.get("ycards"))),
                 rcards: non_negative_u32(int_or_zero(raw_member.get("rcards"))),
                 transfer_value: int_or_zero(raw_member.get("transferValue")),
+                estimated_ovr: None,
             });
         }
     }

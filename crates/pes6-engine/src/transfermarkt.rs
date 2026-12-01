@@ -137,8 +137,131 @@ fn parse_minutes(raw: &str) -> u32 {
     digits.parse::<u32>().unwrap_or(0)
 }
 
+/// First-division PES 6 OVR baseline by country (based on FIFA ranking & domestic league strength).
+fn country_first_tier_base_ovr(country: &str) -> i32 {
+    match country.trim().to_ascii_lowercase().as_str() {
+        "england" | "spain" => 79,
+        "germany" | "italy" | "france" => 78,
+        "brazil" | "portugal" | "netherlands" => 75,
+        "argentina" | "belgium" | "turkey" | "mexico" | "united states" | "usa"
+        | "saudi arabia" | "russia" => 74,
+        "colombia" | "uruguay" | "chile" | "ecuador" | "scotland" | "switzerland" | "austria"
+        | "denmark" | "greece" | "croatia" | "serbia" | "japan" | "south korea"
+        | "czech republic" | "czechia" | "poland" | "ukraine" => 72,
+        "paraguay" | "peru" | "norway" | "sweden" | "romania" | "hungary" | "israel"
+        | "morocco" | "egypt" | "south africa" | "australia" | "iran" | "qatar" => 70,
+        "bolivia" | "venezuela" | "costa rica" | "honduras" | "panama" | "guatemala"
+        | "el salvador" | "canada" | "ireland" | "finland" | "iceland" => 68,
+        _ => 69,
+    }
+}
+
+/// Parse club context (country, division tier 1..4, table position, total market value EUR)
+/// from Transfermarkt's header HTML (`div.data-header__club-info` & `div.data-header__market-value-wrapper`).
+fn parse_tm_club_context(html_str: &str) -> (String, u8, Option<u8>, i64) {
+    let doc = Html::parse_document(html_str);
+    let country = Selector::parse("div.data-header__club-info img.flaggenrahmen")
+        .ok()
+        .and_then(|sel| doc.select(&sel).next())
+        .and_then(|img| img.value().attr("title"))
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+
+    let header_text = Selector::parse("div.data-header__club-info")
+        .ok()
+        .and_then(|sel| doc.select(&sel).next())
+        .map(|el| el.text().collect::<String>())
+        .unwrap_or_default();
+    let hl = header_text.to_ascii_lowercase();
+    let tier: u8 = if hl.contains("first tier") || hl.contains("primera división") || hl.contains("1. liga") {
+        1
+    } else if hl.contains("second tier") || hl.contains("segunda división") && !hl.contains("third tier") {
+        2
+    } else if hl.contains("third tier") {
+        3
+    } else if hl.contains("fourth tier") || hl.contains("fifth tier") || hl.contains("sixth tier") {
+        4
+    } else {
+        2
+    };
+
+    let table_pos = Regex::new(r"(?is)Table position:\s*(\d+)")
+        .ok()
+        .and_then(|re| re.captures(&header_text))
+        .and_then(|c| c.get(1)?.as_str().parse::<u8>().ok());
+
+    let mv_text = Selector::parse("a.data-header__market-value-wrapper, div.data-header__market-value-wrapper")
+        .ok()
+        .and_then(|sel| doc.select(&sel).next())
+        .map(|el| el.text().collect::<String>())
+        .unwrap_or_default();
+    let total_mv_eur = parse_eur_value(&mv_text);
+
+    (country, tier, table_pos, total_mv_eur)
+}
+
+fn parse_eur_value(raw: &str) -> i64 {
+    let re = match Regex::new(r"(?i)€\s*(\d+(?:[.,]\d+)?)\s*(bn|m|k|th\.)?") {
+        Ok(r) => r,
+        Err(_) => return 0,
+    };
+    let Some(caps) = re.captures(raw) else {
+        return 0;
+    };
+    let num_str = caps.get(1).map(|m| m.as_str().replace(',', ".")).unwrap_or_default();
+    let val: f64 = num_str.parse().unwrap_or(0.0);
+    let unit = caps
+        .get(2)
+        .map(|m| m.as_str().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mult = match unit.as_str() {
+        "bn" => 1_000_000_000.0,
+        "m" => 1_000_000.0,
+        "k" | "th." => 1_000.0,
+        _ => 1.0,
+    };
+    (val * mult).round() as i64
+}
+
+/// Compute the club's baseline PES 6 OVR from FIFA country strength, division tier,
+/// total club market value, and league table position.
+fn compute_club_base_ovr(country: &str, tier: u8, table_pos: Option<u8>, total_mv_eur: i64) -> i32 {
+    let mut base = country_first_tier_base_ovr(country);
+    base += match tier {
+        1 => 0,
+        2 => -4,
+        3 => -8,
+        _ => -11,
+    };
+    base += if total_mv_eur >= 500_000_000 {
+        7
+    } else if total_mv_eur >= 150_000_000 {
+        5
+    } else if total_mv_eur >= 50_000_000 {
+        3
+    } else if total_mv_eur >= 15_000_000 {
+        2
+    } else if total_mv_eur >= 5_000_000 {
+        1
+    } else {
+        0
+    };
+    if let Some(pos) = table_pos {
+        if pos <= 3 {
+            base += 1;
+        } else if pos >= 14 {
+            base -= 1;
+        }
+    }
+    base.clamp(58, 86)
+}
+
 /// Parse Transfermarkt `/<slug>/leistungsdaten/verein/<id>` HTML into `(members, starters_by_minutes)`.
 fn parse_squad_stats_html(html_str: &str) -> (Vec<SquadMember>, Vec<String>) {
+    let (country, tier, table_pos, total_mv_eur) = parse_tm_club_context(html_str);
+    let club_base_ovr = compute_club_base_ovr(&country, tier, table_pos, total_mv_eur);
+
     let doc = Html::parse_document(html_str);
     let Ok(row_sel) = Selector::parse("table.items > tbody > tr") else {
         return (Vec::new(), Vec::new());
@@ -254,36 +377,67 @@ fn parse_squad_stats_html(html_str: &str) -> (Vec<SquadMember>, Vec<String>) {
                 ycards: 0,
                 rcards: 0,
                 transfer_value: 0,
+                estimated_ovr: None,
             },
             minutes,
         ));
     }
 
     // Select Starting XI by minutes played: #1 GK by minutes + top 10 outfield players by minutes
-    let mut gks: Vec<(&str, u32)> = parsed
+    let mut gks: Vec<(usize, u32)> = parsed
         .iter()
-        .filter(|(m, _)| m.position == "GK")
-        .map(|(m, mins)| (m.player_name.as_str(), *mins))
+        .enumerate()
+        .filter(|(_, (m, _))| m.position == "GK")
+        .map(|(i, (_, mins))| (i, *mins))
         .collect();
     gks.sort_by(|a, b| b.1.cmp(&a.1));
 
-    let mut outfield: Vec<(&str, u32)> = parsed
+    let mut outfield: Vec<(usize, u32)> = parsed
         .iter()
-        .filter(|(m, _)| m.position != "GK")
-        .map(|(m, mins)| (m.player_name.as_str(), *mins))
+        .enumerate()
+        .filter(|(_, (m, _))| m.position != "GK")
+        .map(|(i, (_, mins))| (i, *mins))
         .collect();
     outfield.sort_by(|a, b| b.1.cmp(&a.1));
 
+    let mut starter_indices = std::collections::HashSet::new();
     let mut starters: Vec<String> = Vec::with_capacity(11);
-    if let Some((gk_name, mins)) = gks.first() {
-        if *mins > 0 {
-            starters.push((*gk_name).to_owned());
+    if let Some(&(idx, mins)) = gks.first() {
+        if mins > 0 {
+            starter_indices.insert(idx);
+            starters.push(parsed[idx].0.player_name.clone());
         }
     }
-    for (name, mins) in outfield.into_iter().take(10) {
+    for (idx, mins) in outfield.into_iter().take(10) {
         if mins > 0 {
-            starters.push(name.to_owned());
+            starter_indices.insert(idx);
+            starters.push(parsed[idx].0.player_name.clone());
         }
+    }
+
+    // Assign automated PES 6 OVR to every player from Country + Division Tier + Minutes + Goals + Age
+    for (idx, (m, mins)) in parsed.iter_mut().enumerate() {
+        let mut ovr = club_base_ovr;
+        if starter_indices.contains(&idx) {
+            ovr += 2;
+        } else if *mins < 250 {
+            ovr -= 2;
+        }
+        if m.goals >= 10 {
+            ovr += 2;
+        } else if m.goals >= 5 {
+            ovr += 1;
+        }
+        if m.age > 0 {
+            if (23..=30).contains(&m.age) {
+                ovr += 1;
+            } else if m.age <= 19 {
+                ovr -= 2;
+            } else if m.age >= 36 {
+                ovr -= 1;
+            }
+        }
+        m.estimated_ovr = Some(ovr.clamp(56, 91) as u8);
     }
 
     let members = parsed.into_iter().map(|(m, _)| m).collect();

@@ -456,6 +456,9 @@ pub struct SquadMember {
     pub rcards: u32,
     #[serde(default)]
     pub transfer_value: i64,
+    /// Optional model-estimated PES 6 overall (e.g. Transfermarkt country/division/minutes model).
+    #[serde(default)]
+    pub estimated_ovr: Option<u8>,
 }
 
 /// Authoritative current-squad membership for one indexed club.
