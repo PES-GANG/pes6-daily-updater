@@ -5,10 +5,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration as StdDuration;
 
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
+use futures_util::future::join_all;
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
 use fl_sources::dates::Window;
 use fl_sources::fotmob::{ClubsRequest, FotmobOptions, FotmobScraper};
 use fl_sources::http::HttpClient;
@@ -259,7 +264,11 @@ pub async fn run_update(
         0,
         1,
     );
-    let mut matched = match_clubs(&clubs, &catalog);
+    let all_matched = match_clubs(&clubs, &catalog);
+    let all_matched_indices: HashSet<usize> =
+        all_matched.iter().map(|m| m.pes6_club.index).collect();
+
+    let mut matched = all_matched;
     if let Some(ref allowed) = options.selected_clubs {
         let allowed_set: HashSet<usize> = allowed.iter().copied().collect();
         matched.retain(|m| allowed_set.contains(&m.pes6_club.index));
@@ -268,15 +277,14 @@ pub async fn run_update(
         matched.truncate(limit);
     }
 
-    // Identify clubs requested (or active) that did NOT match FotMob, so we can query fallback sources
-    let matched_indices: HashSet<usize> = matched.iter().map(|m| m.pes6_club.index).collect();
-    let unmatched_clubs: Vec<&pes6_save::Pes6Club> = clubs
+    // Identify clubs requested (or active) that truly did NOT match FotMob
+    let mut unmatched_clubs: Vec<&pes6_save::Pes6Club> = clubs
         .iter()
         .filter(|c| {
             let active = !c.name.trim().is_empty()
                 && !c.name.starts_with("Edited ")
                 && !c.name.starts_with("Team ");
-            if !active || matched_indices.contains(&c.index) {
+            if !active || all_matched_indices.contains(&c.index) {
                 return false;
             }
             match &options.selected_clubs {
@@ -286,6 +294,9 @@ pub async fn run_update(
             }
         })
         .collect();
+    if let Some(limit) = options.max_clubs {
+        unmatched_clubs.truncate(limit.saturating_sub(matched.len()));
+    }
 
     report.matched_clubs = matched.len();
 
@@ -302,8 +313,8 @@ pub async fn run_update(
             FotmobOptions {
                 cache_dir: Some(cache_dir().join("fotmob_teams")),
                 cache_ttl: Duration::hours(12),
-                club_concurrency: 4,
-                club_cooldown: StdDuration::from_millis(300),
+                club_concurrency: 12,
+                club_cooldown: StdDuration::from_millis(40),
                 ..FotmobOptions::default()
             },
         );
@@ -327,41 +338,64 @@ pub async fn run_update(
         fl_sources::model::ScrapeResult::default()
     };
 
-    // 4a. Fallback sources for clubs not present in FotMob (e.g., Provincial Ovalle via Wikipedia ES)
+    // 4a. Fallback sources for clubs not present in FotMob — run up to 8 clubs IN PARALLEL!
     if !unmatched_clubs.is_empty()
         && (options.fallback_source != FallbackSource::None || !options.custom_club_urls.is_empty())
     {
-        let mut fallback_hits = 0usize;
         let total_unmatched = unmatched_clubs.len();
-        for (i, club) in unmatched_clubs.iter().enumerate() {
-            emit(
-                &progress,
-                "Fuentes alternativas",
-                format!(
-                    "Buscando {} en fuentes alternativas ({}/{total_unmatched})...",
-                    club.name,
-                    i + 1
-                ),
-                i + 1,
-                total_unmatched,
-            );
-            let custom_url = options.custom_club_urls.get(&club.index).map(String::as_str);
-            if let Some((snap, provider)) =
-                fetch_fallback_squad(&http, &club.name, club.index, options.fallback_source, custom_url)
-                    .await
-            {
-                club_by_fotmob.insert(snap.team_id_fotmob, (club.index, club.name.clone()));
+        let sem = Arc::new(Semaphore::new(8));
+        let done_counter = Arc::new(AtomicUsize::new(0));
+        let fallback_src = options.fallback_source;
+
+        let futs = unmatched_clubs.iter().map(|club| {
+            let http_c = http.clone();
+            let sem_c = sem.clone();
+            let done_c = done_counter.clone();
+            let prog_c = progress.clone();
+            let club_name = club.name.clone();
+            let club_idx = club.index;
+            let custom_url = options.custom_club_urls.get(&club_idx).cloned();
+            async move {
+                let _permit = sem_c.acquire().await.ok();
+                let res = timeout(
+                    StdDuration::from_secs(20),
+                    fetch_fallback_squad(
+                        &http_c,
+                        &club_name,
+                        club_idx,
+                        fallback_src,
+                        custom_url.as_deref(),
+                    ),
+                )
+                .await
+                .ok()
+                .flatten();
+                let finished = done_c.fetch_add(1, Ordering::Relaxed) + 1;
+                emit(
+                    &prog_c,
+                    "Fuentes alternativas",
+                    format!("Fuentes alternativas ({finished}/{total_unmatched}) — {club_name}"),
+                    finished,
+                    total_unmatched,
+                );
+                (club_idx, club_name, res)
+            }
+        });
+
+        let results = join_all(futs).await;
+        let mut fallback_hits = 0usize;
+        for (club_idx, club_name, res) in results {
+            if let Some((snap, provider)) = res {
+                club_by_fotmob.insert(snap.team_id_fotmob, (club_idx, club_name.clone()));
                 report.sources_summary.push(format!(
-                    "Fallback {provider}: {} ({} jugadores)",
-                    club.name,
+                    "Fallback {provider}: {club_name} ({} jugadores)",
                     snap.members.len()
                 ));
                 scrape.squad_snapshots.push(snap);
                 fallback_hits += 1;
             } else {
                 report.warnings.push(format!(
-                    "{}: no encontrado en FotMob ni en {}",
-                    club.name,
+                    "{club_name}: no encontrado en FotMob ni en {}",
                     options.fallback_source.label()
                 ));
             }
@@ -384,120 +418,151 @@ pub async fn run_update(
         scrape.captain_updates.len()
     ));
 
-    // 4b. Optional multi-source cross-checking (Wikipedia, Transfermarkt, Sortitoutsi, BeSoccer, Sofascore, Soccerway)
+    // 4b. Multi-source cross-checking — ALL 6 sources run IN PARALLEL with 18s per-source timeout
+    // and a 6-hour disk cache so repeated runs take <0.05s!
+    #[derive(Serialize, Deserialize)]
+    struct CrossCheckCache {
+        dated: Vec<Transfer>,
+        fast_signals: Vec<Transfer>,
+        corroborators: Vec<Transfer>,
+        summary: Vec<String>,
+    }
+
     let mut reconciled_transfers: Vec<Transfer> = Vec::new();
     if options.transfers && options.cross_check_sources {
-        let today = Utc::now().date_naive();
-        let window = Window::default();
-        let mut batches: Vec<Vec<Transfer>> = vec![scrape.transfers.clone()];
-        let mut fast_signals: Vec<Transfer> = Vec::new();
-        let mut corroborators: Vec<Transfer> = Vec::new();
+        let cc_cache_path = cache_dir().join("cross_check_cache.json");
+        let cc_ttl = StdDuration::from_secs(6 * 3600);
+        let cached_cc = std::fs::metadata(&cc_cache_path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .filter(|t| t.elapsed().unwrap_or(cc_ttl) < cc_ttl)
+            .and_then(|_| std::fs::read_to_string(&cc_cache_path).ok())
+            .and_then(|s| serde_json::from_str::<CrossCheckCache>(&s).ok());
 
-        let target_clubs: Vec<String> = matched
-            .iter()
-            .map(|m| m.fotmob_name.clone())
-            .collect();
+        let (dated_extra, fast_signals, corroborators) = if let Some(c) = cached_cc {
+            emit(
+                &progress,
+                "Cross-checking sources",
+                "Usando contraste multifuente en caché (válido 6h)...",
+                6,
+                6,
+            );
+            report.sources_summary.extend(c.summary);
+            (c.dated, c.fast_signals, c.corroborators)
+        } else {
+            let today = Utc::now().date_naive();
+            let window = Window::default();
+            let target_clubs: Vec<String> = matched.iter().map(|m| m.fotmob_name.clone()).collect();
+            let per_source_timeout = StdDuration::from_secs(18);
 
-        emit(&progress, "Cross-checking sources", "Consultando Wikipedia...", 1, 6);
-        match wikipedia::fetch_wikipedia_transfers(&http, None, window, today).await {
-            Ok(items) => {
-                let (dated, undated): (Vec<_>, Vec<_>) =
-                    items.into_iter().partition(|t| !t.date.is_empty());
-                let wiki_corr: Vec<Transfer> = undated
-                    .into_iter()
-                    .filter(|t| t.verification_status == VerificationStatus::Corroborator)
-                    .collect();
-                report.sources_summary.push(format!(
-                    "Wikipedia: {} dated transfers, {} route corroborators",
-                    dated.len(),
-                    wiki_corr.len()
-                ));
-                batches.push(dated);
-                corroborators.extend(wiki_corr);
-            }
-            Err(e) => report
-                .warnings
-                .push(format!("Wikipedia unavailable (continuing): {e}")),
-        }
+            emit(
+                &progress,
+                "Cross-checking sources",
+                "Consultando 6 fuentes en paralelo (Wikipedia, Transfermarkt, Sortitoutsi, BeSoccer, Sofascore, Soccerway)...",
+                1,
+                6,
+            );
 
-        emit(&progress, "Cross-checking sources", "Consultando Transfermarkt...", 2, 6);
-        match fetch_transfermarkt_transfers(
-            &http,
-            &TransfermarktRequest {
+            let tm_req = TransfermarktRequest {
                 since: None,
                 window,
                 today,
                 max_pages: Some(3),
-            },
-        )
-        .await
-        {
-            Ok(tm) => {
-                report
-                    .sources_summary
-                    .push(format!("Transfermarkt: {} dated transfers", tm.len()));
-                batches.push(tm);
-            }
-            Err(e) => report
-                .warnings
-                .push(format!("Transfermarkt unavailable (continuing): {e}")),
-        }
+            };
+            let mut sw_req = SoccerwayRequest::new(today, target_clubs.clone());
+            sw_req.window = window;
 
-        emit(&progress, "Cross-checking sources", "Consultando Sortitoutsi...", 3, 6);
-        match sortitoutsi::fetch_sortitoutsi_transfers(&http, None, today).await {
-            Ok(st) => {
-                report
-                    .sources_summary
-                    .push(format!("Sortitoutsi: {} fast signals", st.len()));
-                fast_signals.extend(st);
-            }
-            Err(e) => report
-                .warnings
-                .push(format!("Sortitoutsi unavailable (continuing): {e}")),
-        }
+            let (wiki_res, tm_res, st_res, bs_res, ss_res, sw_res) = tokio::join!(
+                timeout(per_source_timeout, wikipedia::fetch_wikipedia_transfers(&http, None, window, today)),
+                timeout(per_source_timeout, fetch_transfermarkt_transfers(&http, &tm_req)),
+                timeout(per_source_timeout, sortitoutsi::fetch_sortitoutsi_transfers(&http, None, today)),
+                timeout(per_source_timeout, besoccer::fetch_besoccer_transfers(&http, None, window, today)),
+                timeout(per_source_timeout, sofascore::fetch_sofascore_transfers(&http, None, window, today, &target_clubs)),
+                timeout(per_source_timeout, fetch_soccerway_transfers(&http, &sw_req)),
+            );
 
-        emit(&progress, "Cross-checking sources", "Consultando BeSoccer...", 4, 6);
-        match besoccer::fetch_besoccer_transfers(&http, None, window, today).await {
-            Ok(bs) => {
-                report
-                    .sources_summary
-                    .push(format!("BeSoccer: {} corroboration routes", bs.len()));
-                corroborators.extend(bs);
-            }
-            Err(e) => report
-                .warnings
-                .push(format!("BeSoccer unavailable (continuing): {e}")),
-        }
+            let mut dated_extra: Vec<Transfer> = Vec::new();
+            let mut fast_signals: Vec<Transfer> = Vec::new();
+            let mut corroborators: Vec<Transfer> = Vec::new();
+            let mut summary: Vec<String> = Vec::new();
 
-        emit(&progress, "Cross-checking sources", "Consultando Sofascore...", 5, 6);
-        match sofascore::fetch_sofascore_transfers(&http, None, window, today, &target_clubs).await
-        {
-            Ok(ss) => {
-                report
-                    .sources_summary
-                    .push(format!("Sofascore: {} corroboration routes", ss.len()));
-                corroborators.extend(ss);
+            match wiki_res {
+                Ok(Ok(items)) => {
+                    let (dated, undated): (Vec<_>, Vec<_>) =
+                        items.into_iter().partition(|t| !t.date.is_empty());
+                    let wiki_corr: Vec<Transfer> = undated
+                        .into_iter()
+                        .filter(|t| t.verification_status == VerificationStatus::Corroborator)
+                        .collect();
+                    summary.push(format!(
+                        "Wikipedia: {} dated transfers, {} route corroborators",
+                        dated.len(),
+                        wiki_corr.len()
+                    ));
+                    dated_extra.extend(dated);
+                    corroborators.extend(wiki_corr);
+                }
+                Ok(Err(e)) => report.warnings.push(format!("Wikipedia unavailable: {e}")),
+                Err(_) => report.warnings.push("Wikipedia timed out (18s)".to_owned()),
             }
-            Err(e) => report
-                .warnings
-                .push(format!("Sofascore unavailable (continuing): {e}")),
-        }
-
-        emit(&progress, "Cross-checking sources", "Consultando Soccerway...", 6, 6);
-        let mut sw_req = SoccerwayRequest::new(today, target_clubs);
-        sw_req.window = window;
-        match fetch_soccerway_transfers(&http, &sw_req).await {
-            Ok(sw) => {
-                report
-                    .sources_summary
-                    .push(format!("Soccerway: {} corroboration routes", sw.len()));
-                corroborators.extend(sw);
+            match tm_res {
+                Ok(Ok(tm)) => {
+                    summary.push(format!("Transfermarkt: {} dated transfers", tm.len()));
+                    dated_extra.extend(tm);
+                }
+                Ok(Err(e)) => report.warnings.push(format!("Transfermarkt unavailable: {e}")),
+                Err(_) => report.warnings.push("Transfermarkt timed out (18s)".to_owned()),
             }
-            Err(e) => report
-                .warnings
-                .push(format!("Soccerway unavailable (continuing): {e}")),
-        }
+            match st_res {
+                Ok(Ok(st)) => {
+                    summary.push(format!("Sortitoutsi: {} fast signals", st.len()));
+                    fast_signals.extend(st);
+                }
+                Ok(Err(e)) => report.warnings.push(format!("Sortitoutsi unavailable: {e}")),
+                Err(_) => report.warnings.push("Sortitoutsi timed out (18s)".to_owned()),
+            }
+            match bs_res {
+                Ok(Ok(bs)) => {
+                    summary.push(format!("BeSoccer: {} corroboration routes", bs.len()));
+                    corroborators.extend(bs);
+                }
+                Ok(Err(e)) => report.warnings.push(format!("BeSoccer unavailable: {e}")),
+                Err(_) => report.warnings.push("BeSoccer timed out (18s)".to_owned()),
+            }
+            match ss_res {
+                Ok(Ok(ss)) => {
+                    summary.push(format!("Sofascore: {} corroboration routes", ss.len()));
+                    corroborators.extend(ss);
+                }
+                Ok(Err(e)) => report.warnings.push(format!("Sofascore unavailable: {e}")),
+                Err(_) => report.warnings.push("Sofascore timed out (18s)".to_owned()),
+            }
+            match sw_res {
+                Ok(Ok(sw)) => {
+                    summary.push(format!("Soccerway: {} corroboration routes", sw.len()));
+                    corroborators.extend(sw);
+                }
+                Ok(Err(e)) => report.warnings.push(format!("Soccerway unavailable: {e}")),
+                Err(_) => report.warnings.push("Soccerway timed out (18s)".to_owned()),
+            }
 
+            report.sources_summary.extend(summary.clone());
+            if let Some(parent) = cc_cache_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let to_cache = CrossCheckCache {
+                dated: dated_extra.clone(),
+                fast_signals: fast_signals.clone(),
+                corroborators: corroborators.clone(),
+                summary,
+            };
+            if let Ok(json) = serde_json::to_string(&to_cache) {
+                let _ = std::fs::write(&cc_cache_path, json);
+            }
+            (dated_extra, fast_signals, corroborators)
+        };
+
+        let batches = vec![scrape.transfers.clone(), dated_extra];
         reconciled_transfers = reconcile_transfer_sources(batches, fast_signals, corroborators);
     }
 

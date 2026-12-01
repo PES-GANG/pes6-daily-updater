@@ -202,9 +202,11 @@ pub fn match_clubs(clubs: &[Pes6Club], catalog: &[TeamEntry]) -> Vec<MatchedClub
     matched
 }
 
-/// Pre-indexed player table for fast matching across all ~5,183 PES 6 players.
+/// Pre-indexed player table for O(1) exact/surname lookup + fuzzy fallback across all PES 6 players.
 pub struct PlayerIndex {
     pub players: Vec<IndexedPlayer>,
+    by_exact: HashMap<String, Vec<usize>>,
+    by_surname: HashMap<String, Vec<usize>>,
 }
 
 pub struct IndexedPlayer {
@@ -218,7 +220,7 @@ pub struct IndexedPlayer {
 
 impl PlayerIndex {
     pub fn build(players: Vec<Pes6Player>, player_clubs: &HashMap<u16, usize>) -> Self {
-        let indexed = players
+        let indexed: Vec<IndexedPlayer> = players
             .into_iter()
             .filter(|p| !p.is_unused_slot())
             .map(|p| {
@@ -238,10 +240,100 @@ impl PlayerIndex {
                 }
             })
             .collect();
-        Self { players: indexed }
+
+        let mut by_exact: HashMap<String, Vec<usize>> = HashMap::with_capacity(indexed.len());
+        let mut by_surname: HashMap<String, Vec<usize>> = HashMap::with_capacity(indexed.len());
+        for (idx, item) in indexed.iter().enumerate() {
+            by_exact.entry(item.folded_name.clone()).or_default().push(idx);
+            if !item.surname.is_empty() {
+                by_surname.entry(item.surname.clone()).or_default().push(idx);
+            }
+        }
+        Self {
+            players: indexed,
+            by_exact,
+            by_surname,
+        }
+    }
+
+    fn score_candidate(
+        item: &IndexedPlayer,
+        target_folded: &str,
+        tokens: &[&str],
+        target_first: &str,
+        target_surname: &str,
+        target_initial: Option<char>,
+        target_is_initial: bool,
+        target_nat: Option<u8>,
+        target_pos: Option<Pes6Position>,
+        member: &SquadMember,
+        target_club_idx: usize,
+    ) -> Option<f64> {
+        let item_tokens: Vec<&str> = item.folded_name.split_whitespace().collect();
+        let item_first = item_tokens.first().copied().unwrap_or("");
+        let item_is_initial = item_tokens.len() >= 2 && item_first.len() == 1;
+
+        let name_score = if item.folded_name == target_folded {
+            100.0
+        } else if !target_surname.is_empty() && item.surname == target_surname {
+            if tokens.len() >= 2 && item_tokens.len() >= 2 {
+                if item_first == target_first {
+                    99.0
+                } else if (item_is_initial || target_is_initial) && item.initial == target_initial {
+                    94.0
+                } else {
+                    return None;
+                }
+            } else if item_tokens.len() == 1 && item.folded_name == target_surname && tokens.len() >= 2
+            {
+                82.0
+            } else {
+                return None;
+            }
+        } else if item_tokens.len() == 1 && tokens.len() >= 2 {
+            return None;
+        } else {
+            let r = fl_text::fuzz::token_sort_ratio(target_folded, &item.folded_name);
+            if r < 86.0 {
+                return None;
+            }
+            r
+        };
+
+        let mut score = name_score;
+        if item.club_idx == Some(target_club_idx) {
+            score += 18.0;
+        }
+        if let Some(nat) = target_nat {
+            if item.player.nationality_id == nat {
+                score += 10.0;
+            } else if name_score < 95.0 {
+                score -= 6.0;
+            }
+        }
+        if member.age >= 15 && member.age <= 46 {
+            let age_diff = item.player.age.abs_diff(member.age as u8);
+            if age_diff <= 1 {
+                score += 8.0;
+            } else if age_diff <= 3 {
+                score += 3.0;
+            } else if age_diff >= 7 && name_score < 98.0 {
+                score -= 12.0;
+            }
+        }
+        if let Some(pos) = target_pos {
+            if pos.is_goalkeeper() != item.player.reg_pos.is_goalkeeper() {
+                score -= 35.0;
+            } else if item.player.positions.contains(&pos) {
+                score += 6.0;
+            }
+        }
+
+        (score >= 94.0).then_some(score)
     }
 
     /// Match a FotMob `SquadMember` to the best PES 6 player ID (if confident).
+    /// Fast path checks O(1) exact name and surname buckets before falling back to fuzzy scan.
     pub fn match_member(
         &self,
         member: &SquadMember,
@@ -253,90 +345,76 @@ impl PlayerIndex {
             return None;
         }
         let tokens: Vec<&str> = target_folded.split_whitespace().collect();
+        let target_first = tokens.first().copied().unwrap_or("");
         let target_surname = tokens.last().copied().unwrap_or("");
-        let target_initial = tokens.first().and_then(|t| t.chars().next());
+        let target_initial = target_first.chars().next();
+        let target_is_initial = tokens.len() >= 2 && target_first.len() == 1;
         let target_nat = parse_nation_id(&member.nationality);
         let target_pos = Pes6Position::from_modern_label(&member.position);
 
         let mut best: Option<(u16, f64)> = None;
 
+        // 1. O(1) fast path: exact folded name + surname bucket
+        let mut fast_checked = false;
+        for bucket in [
+            self.by_exact.get(&target_folded),
+            self.by_surname.get(target_surname),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            fast_checked = true;
+            for &idx in bucket {
+                let item = &self.players[idx];
+                if already_claimed.contains(&item.player.id) {
+                    continue;
+                }
+                if let Some(score) = Self::score_candidate(
+                    item,
+                    &target_folded,
+                    &tokens,
+                    target_first,
+                    target_surname,
+                    target_initial,
+                    target_is_initial,
+                    target_nat,
+                    target_pos,
+                    member,
+                    target_club_idx,
+                ) {
+                    if best.is_none_or(|(_, prev)| score > prev) {
+                        best = Some((item.player.id, score));
+                    }
+                }
+            }
+        }
+        if best.is_some() {
+            return best.map(|(id, _)| id);
+        }
+
+        // 2. Fuzzy fallback only when fast buckets yielded no confident match
+        let _ = fast_checked;
+        let target_len = target_folded.len();
         for item in &self.players {
             if already_claimed.contains(&item.player.id) {
                 continue;
             }
-            let item_tokens: Vec<&str> = item.folded_name.split_whitespace().collect();
-            let item_first = item_tokens.first().copied().unwrap_or("");
-            let target_first = tokens.first().copied().unwrap_or("");
-            let item_is_initial = item_tokens.len() >= 2 && item_first.len() == 1;
-            let target_is_initial = tokens.len() >= 2 && target_first.len() == 1;
-
-            // Compute name similarity (avoiding subset false positives like "Erick" vs "Erick Millalen"
-            // or different full first names like "Carlos Gonzalez" vs "Cesar Gonzalez")
-            let name_score = if item.folded_name == target_folded {
-                100.0
-            } else if !target_surname.is_empty() && item.surname == target_surname {
-                if tokens.len() >= 2 && item_tokens.len() >= 2 {
-                    if item_first == target_first {
-                        99.0
-                    } else if (item_is_initial || target_is_initial) && item.initial == target_initial
-                    {
-                        // PES 6 abbreviated format: "C. Gonzalez" vs "Cesar Gonzalez"
-                        94.0
-                    } else {
-                        // Two full, different first names ("Carlos" vs "Cesar") -> reject!
-                        continue;
-                    }
-                } else if item_tokens.len() == 1 && item.folded_name == target_surname && tokens.len() >= 2 {
-                    // PES 6 surname-only format ("Zampedri" vs "Fernando Zampedri"):
-                    // only accept if context (club/age/nat) strongly confirms it
-                    82.0
-                } else {
-                    continue;
-                }
-            } else if item_tokens.len() == 1 && tokens.len() >= 2 {
-                // Single-word PES 6 name that is NOT the surname (e.g. "Erick" vs "Erick Millalen")
-                // -> never match by first name alone!
+            if item.folded_name.len().abs_diff(target_len) > 8 {
                 continue;
-            } else {
-                let r = fl_text::fuzz::token_sort_ratio(&target_folded, &item.folded_name);
-                if r < 86.0 {
-                    continue;
-                }
-                r
-            };
-
-            let mut score = name_score;
-
-            // Context bonuses / penalties
-            if item.club_idx == Some(target_club_idx) {
-                score += 18.0;
             }
-            if let Some(nat) = target_nat {
-                if item.player.nationality_id == nat {
-                    score += 10.0;
-                } else if name_score < 95.0 {
-                    score -= 6.0;
-                }
-            }
-            if member.age >= 15 && member.age <= 46 {
-                let age_diff = item.player.age.abs_diff(member.age as u8);
-                if age_diff <= 1 {
-                    score += 8.0;
-                } else if age_diff <= 3 {
-                    score += 3.0;
-                } else if age_diff >= 7 && name_score < 98.0 {
-                    score -= 12.0;
-                }
-            }
-            if let Some(pos) = target_pos {
-                if pos.is_goalkeeper() != item.player.reg_pos.is_goalkeeper() {
-                    score -= 35.0; // Never match an outfield player to a GK
-                } else if item.player.positions.contains(&pos) {
-                    score += 6.0;
-                }
-            }
-
-            if score >= 94.0 {
+            if let Some(score) = Self::score_candidate(
+                item,
+                &target_folded,
+                &tokens,
+                target_first,
+                target_surname,
+                target_initial,
+                target_is_initial,
+                target_nat,
+                target_pos,
+                member,
+                target_club_idx,
+            ) {
                 if best.is_none_or(|(_, prev)| score > prev) {
                     best = Some((item.player.id, score));
                 }

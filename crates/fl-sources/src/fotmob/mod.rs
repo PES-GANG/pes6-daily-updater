@@ -309,39 +309,15 @@ impl FotmobScraper {
         )))
     }
 
-    /// Team payload through the cache: revalidate with ETag/Last-Modified when
-    /// a validator is stored, falling back to FotMob's public SSR team page
-    /// (`__NEXT_DATA__`) if the JSON API returns HTTP 401/403.
+    /// Team payload through the cache: fetch directly from FotMob's public SSR team page
+    /// (`__NEXT_DATA__`), avoiding the wasted HTTP 401 roundtrip on `/api/data/teams`.
     async fn fetch_team(
         &self,
         team_id: i64,
         cache: &TeamPayloadCache,
         now: DateTime<Utc>,
     ) -> Result<Arc<Value>, FotmobError> {
-        let url = team_api_url(team_id);
-        let label = format!("FotMob team API {team_id}");
-        let conditional = cache.conditional_headers(team_id);
-        match self.fetch_object(&url, &label, &conditional).await {
-            Ok(ObjectFetch::Object(data, response)) => {
-                Ok(cache.update(team_id, data, &response, now))
-            }
-            Ok(ObjectFetch::NotModified) if !conditional.is_empty() => {
-                cache.touch(team_id, now).ok_or_else(|| {
-                    FotmobError::Incomplete(format!(
-                        "FotMob team cache {team_id} is not a JSON object"
-                    ))
-                })
-            }
-            Ok(ObjectFetch::NotModified) => Err(FotmobError::Incomplete(format!(
-                "FotMob team API {team_id} returned HTTP 304"
-            ))),
-            Err(FotmobError::Incomplete(msg))
-                if msg.contains("HTTP 401") || msg.contains("HTTP 403") =>
-            {
-                self.fetch_team_ssr(team_id, cache, now).await
-            }
-            Err(err) => Err(err),
-        }
+        self.fetch_team_ssr(team_id, cache, now).await
     }
 
     async fn fetch_team_ssr(
