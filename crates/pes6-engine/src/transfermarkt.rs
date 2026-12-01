@@ -1,0 +1,388 @@
+//! On-demand Transfermarkt club scraper (used when the user explicitly pastes a
+//! Transfermarkt club URL, e.g. `https://www.transfermarkt.com/ac-colina/leistungsdaten/verein/71953`).
+//!
+//! - Squad & minutes played from `/<slug>/leistungsdaten/verein/<id>` (cached 12h).
+//! - Starters (`last_starters`) selected by highest minutes played (top 1 GK + top 10 outfield).
+//! - Modal formation from expanded fixtures `/<slug>/spielplandatum/verein/<id>/plus/1`.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration as StdDuration, SystemTime};
+
+use fl_sources::http::{HttpClient, Request, RetryPolicy};
+use fl_sources::model::{SquadMember, SquadSnapshot};
+use regex::Regex;
+use scraper::{Html, Selector};
+use serde::{Deserialize, Serialize};
+
+use crate::paths::{app_data_dir, cache_dir};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransfermarktClubRef {
+    pub slug: String,
+    pub verein_id: i64,
+}
+
+/// Extract `(slug, verein_id)` from any Transfermarkt club URL, e.g.:
+/// - `https://www.transfermarkt.com/ac-colina/leistungsdaten/verein/71953`
+/// - `https://www.transfermarkt.es/ac-colina/startseite/verein/71953/saison_id/2025`
+/// - `https://www.transfermarkt.com/ac-colina/kader/verein/71953`
+pub fn parse_transfermarkt_club_url(raw: &str) -> Option<TransfermarktClubRef> {
+    let s = raw.trim();
+    if !s.to_ascii_lowercase().contains("transfermarkt.") {
+        return None;
+    }
+    let re = Regex::new(r"(?i)transfermarkt\.[^/]+/([^/]+)/[^/]+/verein/(\d+)").ok()?;
+    let caps = re.captures(s)?;
+    let slug = caps.get(1)?.as_str().trim().to_owned();
+    let verein_id = caps.get(2)?.as_str().parse::<i64>().ok()?;
+    if slug.is_empty() || verein_id <= 0 {
+        return None;
+    }
+    Some(TransfermarktClubRef { slug, verein_id })
+}
+
+fn tm_clubs_path() -> PathBuf {
+    app_data_dir().join("transfermarkt_clubs.json")
+}
+
+pub fn load_transfermarkt_clubs() -> HashMap<String, TransfermarktClubRef> {
+    let Ok(text) = std::fs::read_to_string(tm_clubs_path()) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+pub fn save_transfermarkt_clubs(map: &HashMap<String, TransfermarktClubRef>) {
+    let path = tm_clubs_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(map) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
+fn tm_cache_path(verein_id: i64) -> PathBuf {
+    cache_dir()
+        .join("transfermarkt")
+        .join(format!("tm_{verein_id}.json"))
+}
+
+fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<SquadSnapshot> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    if SystemTime::now().duration_since(modified).ok()? > ttl {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_cached_tm(path: &Path, snap: &SquadSnapshot) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(snap) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Map Transfermarkt position text (EN/ES) to `(coarse_pos, detailed_code)`.
+fn map_tm_position(raw: &str) -> (&'static str, Option<&'static str>) {
+    let p = raw.trim().to_ascii_lowercase();
+    if p.contains("goalkeeper") || p.contains("portero") {
+        ("GK", Some("GK"))
+    } else if p.contains("centre-back") || p.contains("center-back") || p.contains("defensa central")
+    {
+        ("DEF", Some("CB"))
+    } else if p.contains("left-back") || p.contains("lateral izquierdo") {
+        ("DEF", Some("LB"))
+    } else if p.contains("right-back") || p.contains("lateral derecho") {
+        ("DEF", Some("RB"))
+    } else if p.contains("defender") || p.contains("defensa") {
+        ("DEF", Some("CB"))
+    } else if p.contains("defensive midfield") || p.contains("pivote") {
+        ("MID", Some("CDM"))
+    } else if p.contains("attacking midfield") || p.contains("mediocentro ofensivo") {
+        ("MID", Some("CAM"))
+    } else if p.contains("left midfield") || p.contains("interior izquierdo") {
+        ("MID", Some("LM"))
+    } else if p.contains("right midfield") || p.contains("interior derecho") {
+        ("MID", Some("RM"))
+    } else if p.contains("central midfield")
+        || p.contains("midfield")
+        || p.contains("mediocentro")
+    {
+        ("MID", Some("CM"))
+    } else if p.contains("left winger") || p.contains("extremo izquierdo") {
+        ("FWD", Some("LW"))
+    } else if p.contains("right winger") || p.contains("extremo derecho") {
+        ("FWD", Some("RW"))
+    } else if p.contains("second striker") || p.contains("mediapunta") {
+        ("FWD", Some("SS"))
+    } else if p.contains("centre-forward")
+        || p.contains("center-forward")
+        || p.contains("delantero")
+        || p.contains("striker")
+    {
+        ("FWD", Some("ST"))
+    } else {
+        ("MID", None)
+    }
+}
+
+fn parse_minutes(raw: &str) -> u32 {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().unwrap_or(0)
+}
+
+/// Parse Transfermarkt `/<slug>/leistungsdaten/verein/<id>` HTML into `(members, starters_by_minutes)`.
+fn parse_squad_stats_html(html_str: &str) -> (Vec<SquadMember>, Vec<String>) {
+    let doc = Html::parse_document(html_str);
+    let Ok(row_sel) = Selector::parse("table.items > tbody > tr") else {
+        return (Vec::new(), Vec::new());
+    };
+    let Ok(num_sel) = Selector::parse("div.rn_nummer") else {
+        return (Vec::new(), Vec::new());
+    };
+    let Ok(name_desktop_sel) = Selector::parse("td.hauptlink span.hide-for-small a") else {
+        return (Vec::new(), Vec::new());
+    };
+    let Ok(name_fallback_sel) = Selector::parse("td.hauptlink a") else {
+        return (Vec::new(), Vec::new());
+    };
+    let Ok(inline_tr_sel) = Selector::parse("table.inline-table tr") else {
+        return (Vec::new(), Vec::new());
+    };
+    let Ok(flag_sel) = Selector::parse("img.flaggenrahmen") else {
+        return (Vec::new(), Vec::new());
+    };
+    let Ok(td_sel) = Selector::parse("td") else {
+        return (Vec::new(), Vec::new());
+    };
+    let Ok(rechts_sel) = Selector::parse("td.rechts") else {
+        return (Vec::new(), Vec::new());
+    };
+
+    let mut parsed: Vec<(SquadMember, u32)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for row in doc.select(&row_sel) {
+        let name = row
+            .select(&name_desktop_sel)
+            .next()
+            .or_else(|| row.select(&name_fallback_sel).next())
+            .map(|el| el.text().collect::<String>().trim().to_owned())
+            .unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
+        let fold = fl_text::fold_text(&name);
+        if !seen.insert(fold) {
+            continue;
+        }
+
+        let shirt_number = row
+            .select(&num_sel)
+            .next()
+            .and_then(|el| el.text().collect::<String>().trim().parse::<u32>().ok())
+            .filter(|&n| (1..=99).contains(&n));
+
+        let pos_raw = row
+            .select(&inline_tr_sel)
+            .nth(1)
+            .map(|tr| tr.text().collect::<String>().trim().to_owned())
+            .unwrap_or_default();
+        let (position, detailed) = map_tm_position(&pos_raw);
+        let extra_positions = detailed.map(|d| vec![d.to_owned()]).unwrap_or_default();
+
+        let nationality = row
+            .select(&flag_sel)
+            .next()
+            .and_then(|img| img.value().attr("title"))
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+
+        // Direct child tds after inline-table: age is the first centered 2-digit number (15..=48)
+        let mut age = 0u32;
+        let mut centered_nums: Vec<u32> = Vec::new();
+        for td in row.select(&td_sel) {
+            if td.value().classes().any(|c| c == "zentriert") {
+                let txt = td.text().collect::<String>();
+                let trimmed = txt.trim();
+                if let Ok(v) = trimmed.parse::<u32>() {
+                    if age == 0 && (15..=48).contains(&v) {
+                        age = v;
+                    } else {
+                        centered_nums.push(v);
+                    }
+                }
+            }
+        }
+        // In standard TM leistungsdaten table, goals is typically the last centered integer before minutes
+        let goals = centered_nums.last().copied().filter(|&g| g <= 50).unwrap_or(0);
+
+        let minutes = row
+            .select(&rechts_sel)
+            .filter_map(|td| {
+                let t = td.text().collect::<String>();
+                let trimmed = t.trim();
+                if trimmed.contains('\'') {
+                    Some(parse_minutes(trimmed))
+                } else {
+                    None
+                }
+            })
+            .next()
+            .unwrap_or(0);
+
+        parsed.push((
+            SquadMember {
+                player_name: name,
+                player_id_fotmob: None,
+                position: position.to_owned(),
+                extra_positions,
+                nationality,
+                age,
+                height_cm: None,
+                shirt_number,
+                rating_x100: None,
+                goals,
+                assists: 0,
+                ycards: 0,
+                rcards: 0,
+                transfer_value: 0,
+            },
+            minutes,
+        ));
+    }
+
+    // Select Starting XI by minutes played: #1 GK by minutes + top 10 outfield players by minutes
+    let mut gks: Vec<(&str, u32)> = parsed
+        .iter()
+        .filter(|(m, _)| m.position == "GK")
+        .map(|(m, mins)| (m.player_name.as_str(), *mins))
+        .collect();
+    gks.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let mut outfield: Vec<(&str, u32)> = parsed
+        .iter()
+        .filter(|(m, _)| m.position != "GK")
+        .map(|(m, mins)| (m.player_name.as_str(), *mins))
+        .collect();
+    outfield.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let mut starters: Vec<String> = Vec::with_capacity(11);
+    if let Some((gk_name, mins)) = gks.first() {
+        if *mins > 0 {
+            starters.push((*gk_name).to_owned());
+        }
+    }
+    for (name, mins) in outfield.into_iter().take(10) {
+        if mins > 0 {
+            starters.push(name.to_owned());
+        }
+    }
+
+    let members = parsed.into_iter().map(|(m, _)| m).collect();
+    (members, starters)
+}
+
+/// Extract the modal (most frequently played) formation from Transfermarkt expanded fixtures HTML
+/// (`/spielplandatum/verein/<id>/plus/1`).
+fn parse_fixtures_formation_html(html_str: &str) -> Option<String> {
+    let doc = Html::parse_document(html_str);
+    let td_sel = Selector::parse("td.zentriert").ok()?;
+    let form_re = Regex::new(r"^([345]-[1-5]-[1-5](?:-[1-3])?)\b").ok()?;
+
+    let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut order = 0usize;
+    for td in doc.select(&td_sel) {
+        let txt = td.text().collect::<String>();
+        let trimmed = txt.trim();
+        if let Some(caps) = form_re.captures(trimmed) {
+            let f = caps.get(1)?.as_str().to_owned();
+            order += 1;
+            let entry = counts.entry(f).or_insert((0, 0));
+            entry.0 += 1;
+            entry.1 = order; // most recent occurrence wins ties
+        }
+    }
+
+    counts
+        .into_iter()
+        .max_by_key(|(_, (cnt, last_seen))| (*cnt, *last_seen))
+        .map(|(f, _)| f)
+}
+
+/// Fetch a Transfermarkt club's squad stats (with starters by minutes played) and
+/// expanded fixtures modal formation, cached for 12 hours.
+pub async fn fetch_transfermarkt_club(
+    http: &HttpClient,
+    club_name: &str,
+    tm_ref: &TransfermarktClubRef,
+    club_index: usize,
+    want_formation: bool,
+) -> Option<SquadSnapshot> {
+    let cpath = tm_cache_path(tm_ref.verein_id);
+    if let Some(cached) = read_cached_tm(&cpath, StdDuration::from_secs(12 * 3600)) {
+        return Some(cached);
+    }
+
+    let stats_url = format!(
+        "https://www.transfermarkt.com/{}/leistungsdaten/verein/{}",
+        tm_ref.slug, tm_ref.verein_id
+    );
+    let headers = [
+        (
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        ),
+        ("Accept-Language", "en-US,en;q=0.9,es;q=0.8"),
+    ];
+
+    let resp = http
+        .get_ok(&Request::get(&stats_url).headers(headers), &RetryPolicy::NONE)
+        .await
+        .ok()?;
+    let stats_html = resp.text();
+    let (members, last_starters) = parse_squad_stats_html(&stats_html);
+    if members.is_empty() {
+        return None;
+    }
+
+    let mut formation = None;
+    let mut formation_source_url = String::new();
+    if want_formation {
+        let fix_url = format!(
+            "https://www.transfermarkt.com/{}/spielplandatum/verein/{}/plus/1",
+            tm_ref.slug, tm_ref.verein_id
+        );
+        if let Ok(fresp) = http
+            .get_ok(&Request::get(&fix_url).headers(headers), &RetryPolicy::NONE)
+            .await
+        {
+            let fhtml = fresp.text();
+            if let Some(f) = parse_fixtures_formation_html(&fhtml) {
+                formation = Some(f);
+                formation_source_url = fix_url;
+            }
+        }
+    }
+
+    let snap = SquadSnapshot {
+        club_name: club_name.to_owned(),
+        team_id_fotmob: -((club_index as i64) + 700_000),
+        members,
+        source_url: stats_url,
+        complete: true,
+        primary_league_id: None,
+        formation,
+        formation_source_url,
+        last_starters,
+    };
+    write_cached_tm(&cpath, &snap);
+    Some(snap)
+}

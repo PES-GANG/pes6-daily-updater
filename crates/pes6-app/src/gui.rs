@@ -6,11 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use pes6_engine::{
-    AppSettings, FotmobMatchPreview, ProgressEvent, RunReport, SofaScoreClubImport, UpdateOptions,
-    app_data_dir, apply_sofascore_lineups_json, backups_dir, discover_option_files,
-    load_manual_fotmob_ids, load_settings, load_sofascore_imports, parse_fotmob_id_input,
-    parse_sofascore_event_id, parse_sofascore_players_json, parse_sofascore_team_id,
+    AppSettings, FotmobMatchPreview, ProgressEvent, RunReport, SofaScoreClubImport,
+    TransfermarktClubRef, UpdateOptions, app_data_dir, apply_sofascore_lineups_json, backups_dir,
+    discover_option_files, load_manual_fotmob_ids, load_settings, load_sofascore_imports,
+    load_transfermarkt_clubs, parse_fotmob_id_input, parse_sofascore_event_id,
+    parse_sofascore_players_json, parse_sofascore_team_id, parse_transfermarkt_club_url,
     preview_fotmob_matches, save_manual_fotmob_ids, save_settings, save_sofascore_imports,
+    save_transfermarkt_clubs,
 };
 use pes6_save::{OptionFile, Pes6Club, Pes6LeagueClub, Pes6LeagueGroup};
 
@@ -78,6 +80,8 @@ pub struct Pes6App {
     saved_manual_ids: HashMap<String, i64>,
     /// Persisted user-imported SofaScore club snapshots keyed by lowercase club name.
     sofascore_imports: HashMap<String, SofaScoreClubImport>,
+    /// Persisted user-linked Transfermarkt club URLs keyed by lowercase club name.
+    tm_clubs: HashMap<String, TransfermarktClubRef>,
     settings: AppSettings,
     club_search: String,
     save_input: String,
@@ -115,6 +119,7 @@ impl Pes6App {
 
         let saved_manual_ids = load_manual_fotmob_ids();
         let sofascore_imports = load_sofascore_imports();
+        let tm_clubs = load_transfermarkt_clubs();
         let settings = load_settings();
         let mut app = Self {
             screen: Screen::Setup,
@@ -128,6 +133,7 @@ impl Pes6App {
             unlinked_clubs: HashSet::new(),
             saved_manual_ids,
             sofascore_imports,
+            tm_clubs,
             settings,
             club_search: String::new(),
             save_input,
@@ -408,7 +414,38 @@ impl Pes6App {
             .get(&id)
             .and_then(|s| parse_fotmob_id_input(s));
 
-        if let Some(sofa) = self.sofascore_imports.get(&key).cloned() {
+        if let Some(tm) = self.tm_clubs.get(&key).cloned() {
+            let url = format!(
+                "https://www.transfermarkt.com/{}/leistungsdaten/verein/{}",
+                tm.slug, tm.verein_id
+            );
+            let link = ui
+                .link(
+                    egui::RichText::new(format!("★ TM #{}", tm.verein_id))
+                        .small()
+                        .color(egui::Color32::from_rgb(195, 145, 255)),
+                )
+                .on_hover_text(format!(
+                    "Transfermarkt (titulares por minutos + formación por fixtures)\nClick para abrir:\n{url}"
+                ));
+            if link.clicked() {
+                let _ = opener::open(&url);
+            }
+            if ui
+                .small_button(
+                    egui::RichText::new("X")
+                        .small()
+                        .strong()
+                        .color(egui::Color32::from_rgb(235, 110, 110)),
+                )
+                .on_hover_text("Eliminar enlace de Transfermarkt")
+                .clicked()
+            {
+                self.tm_clubs.remove(&key);
+                self.custom_inputs.remove(&id);
+                save_transfermarkt_clubs(&self.tm_clubs);
+            }
+        } else if let Some(sofa) = self.sofascore_imports.get(&key).cloned() {
             let form_tag = sofa
                 .snapshot
                 .formation
@@ -564,7 +601,11 @@ impl Pes6App {
                     .hint_text(hint_text),
             );
             if resp.changed() {
-                if let Some(fm_id) = parse_fotmob_id_input(entry) {
+                if let Some(tm_ref) = parse_transfermarkt_club_url(entry) {
+                    self.unlinked_clubs.remove(&id);
+                    self.tm_clubs.insert(key, tm_ref);
+                    save_transfermarkt_clubs(&self.tm_clubs);
+                } else if let Some(fm_id) = parse_fotmob_id_input(entry) {
                     self.unlinked_clubs.remove(&id);
                     self.saved_manual_ids.insert(key, fm_id);
                     save_manual_fotmob_ids(&self.saved_manual_ids);
@@ -1162,7 +1203,7 @@ impl eframe::App for Pes6App {
                                                     &fm_map,
                                                     &club_emblems,
                                                     125.0,
-                                                    "ID FotMob o link...",
+                                                    "ID FotMob / URL TM...",
                                                 );
                                                 if !matches!(act, ClubRowAction::None) {
                                                     row_action = act;
@@ -1296,7 +1337,7 @@ impl eframe::App for Pes6App {
                                                             &fm_map,
                                                             &club_emblems,
                                                             130.0,
-                                                            "ID FotMob o URL...",
+                                                            "ID FotMob / URL TM...",
                                                         );
                                                         if !matches!(act, ClubRowAction::None) {
                                                             row_action = act;

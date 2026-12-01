@@ -300,10 +300,13 @@ pub async fn run_update(
         all_matched.sort_by_key(|m| m.pes6_club.index);
     }
 
-    // Load user-imported SofaScore snapshots (take priority for those clubs, no network call needed)
+    // Load user-imported SofaScore snapshots & explicit Transfermarkt URLs (take priority for those clubs)
     let sofa_imports = crate::sofascore::load_sofascore_imports();
+    let tm_clubs = crate::transfermarkt::load_transfermarkt_clubs();
     let mut sofa_selected: Vec<(usize, String, crate::sofascore::SofaScoreClubImport)> = Vec::new();
-    let mut sofa_indices: HashSet<usize> = HashSet::new();
+    let mut tm_selected: Vec<(usize, String, crate::transfermarkt::TransfermarktClubRef)> =
+        Vec::new();
+    let mut override_indices: HashSet<usize> = HashSet::new();
     for c in &clubs {
         let allowed = match &options.selected_clubs {
             Some(sel) => sel.contains(&c.index),
@@ -313,8 +316,11 @@ pub async fn run_update(
             continue;
         }
         let key = c.name.trim().to_lowercase();
-        if let Some(imp) = sofa_imports.get(&key) {
-            sofa_indices.insert(c.index);
+        if let Some(tm_ref) = tm_clubs.get(&key) {
+            override_indices.insert(c.index);
+            tm_selected.push((c.index, c.name.clone(), tm_ref.clone()));
+        } else if let Some(imp) = sofa_imports.get(&key) {
+            override_indices.insert(c.index);
             sofa_selected.push((c.index, c.name.clone(), imp.clone()));
         }
     }
@@ -323,7 +329,7 @@ pub async fn run_update(
         all_matched.iter().map(|m| m.pes6_club.index).collect();
 
     let mut matched = all_matched;
-    matched.retain(|m| !sofa_indices.contains(&m.pes6_club.index));
+    matched.retain(|m| !override_indices.contains(&m.pes6_club.index));
     if let Some(ref allowed) = options.selected_clubs {
         let allowed_set: HashSet<usize> = allowed.iter().copied().collect();
         matched.retain(|m| allowed_set.contains(&m.pes6_club.index));
@@ -343,7 +349,7 @@ pub async fn run_update(
                     && !c.name.starts_with("Team ");
                 if !active
                     || all_matched_indices.contains(&c.index)
-                    || sofa_indices.contains(&c.index)
+                    || override_indices.contains(&c.index)
                 {
                     return false;
                 }
@@ -360,7 +366,7 @@ pub async fn run_update(
         unmatched_clubs.truncate(limit.saturating_sub(matched.len()));
     }
 
-    report.matched_clubs = matched.len() + sofa_selected.len();
+    report.matched_clubs = matched.len() + sofa_selected.len() + tm_selected.len();
 
     let mut club_by_fotmob: HashMap<i64, (usize, String)> = matched
         .iter()
@@ -424,6 +430,39 @@ pub async fn run_update(
         report
             .sources_summary
             .push(format!("SofaScore (importado manualmente): {count} club(es)"));
+    }
+
+    // Fetch explicit Transfermarkt clubs (squad stats + starters by minutes + expanded fixtures formation)
+    if !tm_selected.is_empty() {
+        let total_tm = tm_selected.len();
+        let mut tm_hits = 0usize;
+        for (i, (club_idx, club_name, tm_ref)) in tm_selected.into_iter().enumerate() {
+            emit(
+                &progress,
+                "Transfermarkt",
+                format!("Leyendo {club_name} (minutos + formación) ({}/{total_tm})...", i + 1),
+                i + 1,
+                total_tm,
+            );
+            if let Some(snap) = crate::transfermarkt::fetch_transfermarkt_club(
+                &http,
+                &club_name,
+                &tm_ref,
+                club_idx,
+                options.formations,
+            )
+            .await
+            {
+                club_by_fotmob.insert(snap.team_id_fotmob, (club_idx, club_name));
+                scrape.squad_snapshots.push(snap);
+                tm_hits += 1;
+            }
+        }
+        if tm_hits > 0 {
+            report
+                .sources_summary
+                .push(format!("Transfermarkt (minutos + fixtures): {tm_hits} club(es)"));
+        }
     }
 
     // 4b. Ranked fallbacks for unmatched clubs: #2 API-Football (cached 24h) -> #3 ESPN (cached 12h)
@@ -828,7 +867,9 @@ pub async fn run_update(
             }
         }
 
-        let source_label = if snap.source_url.contains("sofascore.com") {
+        let source_label = if snap.source_url.contains("transfermarkt.") {
+            "Transfermarkt (minutos + fixtures)".to_owned()
+        } else if snap.source_url.contains("sofascore.com") {
             "SofaScore (importado)".to_owned()
         } else if snap.source_url.contains("fotmob.com") {
             "FotMob".to_owned()
