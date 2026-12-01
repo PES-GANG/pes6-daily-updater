@@ -41,7 +41,6 @@ struct FileSummary {
     all_clubs_editor: Vec<Pes6LeagueClub>,
     fotmob_matches: HashMap<usize, FotmobMatchPreview>,
     club_emblems: HashMap<usize, (usize, usize, Vec<u8>)>,
-    kitserver_logos: HashMap<usize, PathBuf>,
 }
 
 pub struct Pes6App {
@@ -158,13 +157,15 @@ impl Pes6App {
                         }
                     }
                 }
-                let mut club_emblems = HashMap::new();
+                // Load real 64x64 in-game club crests:
+                // 1. Default/patch crests from `unnamed_536.bin` (kitserver\dat\0_text.afs or dat\0_text.afs)
+                // 2. Override with any custom emblem embedded directly in the Option File
+                let mut club_emblems = discover_pes6_bin_emblems(&path);
                 for c in &raw_clubs {
                     if let Some(rgba) = of.club_emblem_rgba(c.index) {
                         club_emblems.insert(c.index, rgba);
                     }
                 }
-                let kitserver_logos = discover_kitserver_team_logos(&path);
                 self.emblem_textures.clear();
                 // Start with no clubs checked so the user picks specific teams deliberately
                 self.selected_club_ids.clear();
@@ -176,7 +177,6 @@ impl Pes6App {
                     all_clubs_editor,
                     fotmob_matches,
                     club_emblems,
-                    kitserver_logos,
                 }));
             }
             Err(e) => {
@@ -287,33 +287,10 @@ impl Pes6App {
         ctx: &egui::Context,
         club_idx: usize,
         club_emblems: &HashMap<usize, (usize, usize, Vec<u8>)>,
-        kitserver_logos: &HashMap<usize, PathBuf>,
     ) -> Option<egui::TextureId> {
         if let Some(tex) = self.emblem_textures.get(&club_idx) {
             return Some(tex.id());
         }
-        // 1. Prefer high-res PNG from Kitserver GDB\Teams Logo if present
-        if let Some(path) = kitserver_logos.get(&club_idx) {
-            if let Ok(bytes) = std::fs::read(path) {
-                if let Ok(dyn_img) = image::load_from_memory(&bytes) {
-                    let rgba = dyn_img.to_rgba8();
-                    let (w, h) = rgba.dimensions();
-                    let img = egui::ColorImage::from_rgba_unmultiplied(
-                        [w as usize, h as usize],
-                        &rgba.into_raw(),
-                    );
-                    let tex = ctx.load_texture(
-                        format!("pes6_ks_logo_{club_idx}"),
-                        img,
-                        egui::TextureOptions::LINEAR,
-                    );
-                    let tid = tex.id();
-                    self.emblem_textures.insert(club_idx, tex);
-                    return Some(tid);
-                }
-            }
-        }
-        // 2. Otherwise use embedded 64x64 Option File emblem if assigned
         let (w, h, rgba) = club_emblems.get(&club_idx)?;
         let img = egui::ColorImage::from_rgba_unmultiplied([*w, *h], rgba);
         let tex = ctx.load_texture(
@@ -397,7 +374,6 @@ impl Pes6App {
         player_count: usize,
         fm_map: &HashMap<usize, FotmobMatchPreview>,
         club_emblems: &HashMap<usize, (usize, usize, Vec<u8>)>,
-        kitserver_logos: &HashMap<usize, PathBuf>,
         input_width: f32,
         hint_text: &str,
     ) -> Option<usize> {
@@ -418,7 +394,7 @@ impl Pes6App {
             );
             if link.hovered() {
                 let ctx = ui.ctx().clone();
-                let pes6_tex = self.ensure_pes6_emblem(&ctx, id, club_emblems, kitserver_logos);
+                let pes6_tex = self.ensure_pes6_emblem(&ctx, id, club_emblems);
                 let fm_tex = self.ensure_fotmob_logo(&ctx, m_id);
                 let fm_loading = self.fotmob_logo_requested.contains(&m_id)
                     && self
@@ -477,7 +453,7 @@ impl Pes6App {
             let link = ui.link(egui::RichText::new(badge_text).small().color(badge_color));
             if link.hovered() {
                 let ctx = ui.ctx().clone();
-                let pes6_tex = self.ensure_pes6_emblem(&ctx, id, club_emblems, kitserver_logos);
+                let pes6_tex = self.ensure_pes6_emblem(&ctx, id, club_emblems);
                 let fm_tex = self.ensure_fotmob_logo(&ctx, fm_id);
                 let fm_loading = self.fotmob_logo_requested.contains(&fm_id)
                     && self
@@ -655,20 +631,18 @@ fn draw_club_comparison_tooltip(
     ui.label(egui::RichText::new("Click para abrir en FotMob").small().weak());
 }
 
-/// Discover Kitserver `GDB\Teams Logo\map.txt` PNG team logos on disk (matching the active patch).
-fn discover_kitserver_team_logos(save_path: &std::path::Path) -> HashMap<usize, PathBuf> {
+/// Decode all 140 real 64x64 in-game club crests from PES 6 `unnamed_536.bin`
+/// (either unpacked in `kitserver\dat\0_text.afs\unnamed_536.bin` or packed inside `dat\0_text.afs` entry #536).
+fn discover_pes6_bin_emblems(save_path: &std::path::Path) -> HashMap<usize, (usize, usize, Vec<u8>)> {
     let save_lower = save_path.to_string_lossy().to_lowercase();
-    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut game_dirs: Vec<PathBuf> = Vec::new();
 
-    // Check ancestor directories of the save file
     for anc in save_path.ancestors().take(5) {
-        let p = anc.join("kitserver").join("GDB").join("Teams Logo");
-        if p.join("map.txt").is_file() {
-            candidates.push(p);
+        if anc.join("kitserver").is_dir() || anc.join("dat").join("0_text.afs").is_file() {
+            game_dirs.push(anc.to_path_buf());
         }
     }
 
-    // Check common PES 6 / patch roots on C:, D:, E:
     let roots = [
         PathBuf::from(r"C:\"),
         PathBuf::from(r"D:\"),
@@ -686,50 +660,147 @@ fn discover_kitserver_team_logos(save_path: &std::path::Path) -> HashMap<usize, 
             if !dir.is_dir() {
                 continue;
             }
-            let p = dir.join("kitserver").join("GDB").join("Teams Logo");
-            if p.join("map.txt").is_file() {
-                candidates.push(p);
+            if dir.join("kitserver").join("dat").join("0_text.afs").join("unnamed_536.bin").is_file()
+                || dir.join("dat").join("0_text.afs").is_file()
+            {
+                game_dirs.push(dir);
             }
         }
     }
 
-    // Prefer a candidate whose folder name matches a token in the save path (e.g. "pech")
-    candidates.sort_by_key(|p| {
+    // Prefer the game installation matching the Option File's patch name (e.g. PECH, Den)
+    game_dirs.sort_by_key(|p| {
         let pl = p.to_string_lossy().to_lowercase();
+        let has_unpacked = p
+            .join("kitserver")
+            .join("dat")
+            .join("0_text.afs")
+            .join("unnamed_536.bin")
+            .is_file();
         let matches_pech = save_lower.contains("pech") && pl.contains("pech");
         let matches_den = save_lower.contains("den") && pl.contains("den");
-        if matches_pech || matches_den { 0 } else { 1 }
+        let name_rank = if matches_pech || matches_den { 0 } else { 1 };
+        (name_rank, if has_unpacked { 0 } else { 1 })
     });
 
-    let Some(logos_dir) = candidates.into_iter().next() else {
-        return HashMap::new();
-    };
-    let Ok(text) = std::fs::read_to_string(logos_dir.join("map.txt")) else {
-        return HashMap::new();
-    };
-    let textures_dir = logos_dir.join("textures");
-    let mut map = HashMap::new();
-    for line in text.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        let Some((id_part, path_part)) = line.split_once(',') else {
-            continue;
-        };
-        let Ok(team_id) = id_part.trim().parse::<usize>() else {
-            continue;
-        };
-        if team_id < 64 {
-            continue;
+    for dir in game_dirs {
+        // 1. Unpacked afs2fs `kitserver\dat\0_text.afs\unnamed_536.bin`
+        let unpacked = dir
+            .join("kitserver")
+            .join("dat")
+            .join("0_text.afs")
+            .join("unnamed_536.bin");
+        if let Ok(bytes) = std::fs::read(&unpacked) {
+            let parsed = parse_pes6_emblem_bin(&bytes);
+            if !parsed.is_empty() {
+                return parsed;
+            }
         }
-        let rel = path_part.trim().trim_matches('"');
-        if rel.is_empty() {
-            continue;
-        }
-        let full = textures_dir.join(rel);
-        if full.is_file() {
-            map.insert(team_id - 64, full);
+        // 2. Packed AFS archive `dat\0_text.afs` entry #536
+        let afs_path = dir.join("dat").join("0_text.afs");
+        if let Some(bytes) = read_afs_entry(&afs_path, 536) {
+            let parsed = parse_pes6_emblem_bin(&bytes);
+            if !parsed.is_empty() {
+                return parsed;
+            }
         }
     }
-    map
+
+    HashMap::new()
+}
+
+fn read_afs_entry(afs_path: &std::path::Path, entry_idx: usize) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(afs_path).ok()?;
+    let mut hdr = [0u8; 8];
+    f.read_exact(&mut hdr).ok()?;
+    if &hdr[0..3] != b"AFS" {
+        return None;
+    }
+    let count = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+    if entry_idx >= count {
+        return None;
+    }
+    f.seek(SeekFrom::Start((8 + entry_idx * 8) as u64)).ok()?;
+    let mut rec = [0u8; 8];
+    f.read_exact(&mut rec).ok()?;
+    let offset = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]) as u64;
+    let len = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]) as usize;
+    if len == 0 || len > 4 * 1024 * 1024 {
+        return None;
+    }
+    f.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = vec![0u8; len];
+    f.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn parse_pes6_emblem_bin(data: &[u8]) -> HashMap<usize, (usize, usize, Vec<u8>)> {
+    use std::io::Read;
+    if data.len() < 80 {
+        return HashMap::new();
+    }
+    let payload = &data[32..];
+    if payload.len() < 48 {
+        return HashMap::new();
+    }
+    let u32_at = |off: usize| -> u32 {
+        u32::from_le_bytes([
+            payload[off],
+            payload[off + 1],
+            payload[off + 2],
+            payload[off + 3],
+        ])
+    };
+    // Group 1 (at payload[24..36]) holds the 140+ club crests (64x64 8-bit indexed + PS2 CLUT palette)
+    let count = u32_at(24) as usize;
+    let pal_off = u32_at(28) as usize;
+    let tbl_off = u32_at(32) as usize;
+    if pal_off + 1024 > payload.len() || tbl_off + count * 8 > payload.len() {
+        return HashMap::new();
+    }
+
+    // Unswizzle 256-entry PS2 CLUT palette & scale alpha 0..=128 -> 0..=255
+    let mut pal = [[0u8; 4]; 256];
+    for c in 0..256usize {
+        let src = (c & !0x18) | ((c & 0x08) << 1) | ((c & 0x10) >> 1);
+        let a = pal_off + src * 4;
+        let raw_alpha = payload[a + 3];
+        let alpha = if raw_alpha >= 128 {
+            255
+        } else {
+            raw_alpha.saturating_mul(2)
+        };
+        pal[c] = [payload[a], payload[a + 1], payload[a + 2], alpha];
+    }
+
+    let mut out = HashMap::new();
+    for club_idx in 0..count.min(pes6_save::CLUB_TOTAL) {
+        let e = tbl_off + club_idx * 8;
+        let sz = u16::from_le_bytes([payload[e + 2], payload[e + 3]]) as usize;
+        let ptr = u32::from_le_bytes([
+            payload[e + 4],
+            payload[e + 5],
+            payload[e + 6],
+            payload[e + 7],
+        ]) as usize;
+        if sz == 0 || ptr + sz > payload.len() {
+            continue;
+        }
+        let mut dec = Vec::with_capacity(4096);
+        let mut zr = flate2::read::ZlibDecoder::new(&payload[ptr..ptr + sz]);
+        if zr.read_to_end(&mut dec).is_err() || dec.len() != 4096 {
+            continue;
+        }
+        let mut rgba = vec![0u8; 4096 * 4];
+        for (p, &idx) in dec.iter().enumerate() {
+            let col = pal[idx as usize];
+            let o = p * 4;
+            rgba[o..o + 4].copy_from_slice(&col);
+        }
+        out.insert(club_idx, (64, 64, rgba));
+    }
+    out
 }
 
 impl eframe::App for Pes6App {
@@ -938,7 +1009,6 @@ impl eframe::App for Pes6App {
                             let editor_list = sum.all_clubs_editor.clone();
                             let fm_map = sum.fotmob_matches.clone();
                             let club_emblems = sum.club_emblems.clone();
-                            let kitserver_logos = sum.kitserver_logos.clone();
 
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
@@ -1021,7 +1091,6 @@ impl eframe::App for Pes6App {
                                                     item.player_count,
                                                     &fm_map,
                                                     &club_emblems,
-                                                    &kitserver_logos,
                                                     135.0,
                                                     "ID FotMob o link...",
                                                 ) {
@@ -1153,7 +1222,6 @@ impl eframe::App for Pes6App {
                                                                 item.player_count,
                                                                 &fm_map,
                                                                 &club_emblems,
-                                                                &kitserver_logos,
                                                                 145.0,
                                                                 "ID FotMob o URL...",
                                                             )

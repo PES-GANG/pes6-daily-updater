@@ -19,6 +19,7 @@ eframe = { version = "0.31", default-features = false, features = ["glow", "defa
 rfd = "0.15"
 opener = "0.7"
 image = { version = "0.25", default-features = false, features = ["png"] }
+flate2.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
 tracing.workspace = true
