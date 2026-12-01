@@ -83,7 +83,7 @@ impl Pes6App {
             screen: Screen::Setup,
             options,
             full_update: true,
-            all_clubs: true,
+            all_clubs: false,
             club_view: ClubViewMode::ByLeague,
             only_unmatched_filter: false,
             selected_club_ids: HashSet::new(),
@@ -132,11 +132,8 @@ impl Pes6App {
                         self.custom_inputs.insert(c.index, fm_id.to_string());
                     }
                 }
-                // Pre-select all active clubs
-                self.selected_club_ids = leagues
-                    .iter()
-                    .flat_map(|l| l.clubs.iter().map(|c| c.club.index))
-                    .collect();
+                // Start with no clubs checked so the user picks specific teams deliberately
+                self.selected_club_ids.clear();
                 self.file_summary = Some(Ok(FileSummary {
                     clubs,
                     named_players,
@@ -370,13 +367,27 @@ impl eframe::App for Pes6App {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Equipos a actualizar:").strong());
-                        ui.radio_value(&mut self.all_clubs, true, "Todos los equipos");
                         ui.radio_value(
                             &mut self.all_clubs,
                             false,
                             "Elegir equipos puntuales",
                         );
+                        ui.radio_value(&mut self.all_clubs, true, "Todos los equipos")
+                            .on_hover_text(
+                                "Precaución: los equipos pueden quedar mal acomodados, se recomienda revisar manualmente.",
+                            );
                     });
+
+                    if self.all_clubs {
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "⚠ Precaución: los equipos pueden quedar mal acomodados, se recomienda revisar manualmente.",
+                            )
+                            .color(egui::Color32::from_rgb(245, 190, 75))
+                            .strong(),
+                        );
+                    }
 
                     if !self.all_clubs {
                         if let Some(Ok(sum)) = &self.file_summary {
