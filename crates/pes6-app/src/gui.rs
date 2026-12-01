@@ -1,12 +1,15 @@
 //! Desktop GUI for PES 6 Daily Edit (`eframe` / `egui`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
-use pes6_engine::{ProgressEvent, RunReport, UpdateOptions, backups_dir, discover_option_files};
-use pes6_save::{OptionFile, Pes6LeagueGroup};
+use pes6_engine::{
+    FallbackSource, ProgressEvent, RunReport, UpdateOptions, backups_dir, discover_option_files,
+    preview_fotmob_matches,
+};
+use pes6_save::{OptionFile, Pes6LeagueClub, Pes6LeagueGroup};
 
 enum Screen {
     Setup,
@@ -18,11 +21,19 @@ enum Screen {
     Error(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClubViewMode {
+    EditorOrder,
+    ByLeague,
+}
+
 struct FileSummary {
     clubs: usize,
     named_players: usize,
     free_slots: usize,
     leagues: Vec<Pes6LeagueGroup>,
+    all_clubs_editor: Vec<Pes6LeagueClub>,
+    fotmob_matches: HashMap<usize, String>,
 }
 
 pub struct Pes6App {
@@ -30,7 +41,10 @@ pub struct Pes6App {
     options: UpdateOptions,
     full_update: bool,
     all_clubs: bool,
+    club_view: ClubViewMode,
+    only_unmatched_filter: bool,
     selected_club_ids: HashSet<usize>,
+    custom_urls: HashMap<usize, String>,
     club_search: String,
     save_input: String,
     file_summary: Option<Result<FileSummary, String>>,
@@ -62,7 +76,10 @@ impl Pes6App {
             options,
             full_update: true,
             all_clubs: true,
+            club_view: ClubViewMode::ByLeague,
+            only_unmatched_filter: false,
             selected_club_ids: HashSet::new(),
+            custom_urls: HashMap::new(),
             club_search: String::new(),
             save_input,
             file_summary: None,
@@ -83,12 +100,21 @@ impl Pes6App {
         self.options.save_path = path.clone();
         match OptionFile::load(&path) {
             Ok(of) => {
+                let raw_clubs = of.clubs();
+                let fotmob_matches = preview_fotmob_matches(&raw_clubs);
+                let all_clubs_editor: Vec<Pes6LeagueClub> = raw_clubs
+                    .iter()
+                    .map(|c| Pes6LeagueClub {
+                        player_count: of.club_squad(c.index).len(),
+                        club: c.clone(),
+                    })
+                    .collect();
                 let leagues = of.club_leagues();
                 let clubs = leagues.iter().map(|l| l.clubs.len()).sum();
                 let players = of.players();
                 let named_players = players.iter().filter(|p| !p.is_unused_slot()).count();
                 let free_slots = of.available_creation_slots();
-                // Pre-select all clubs when loading a new Option File
+                // Pre-select all active clubs
                 self.selected_club_ids = leagues
                     .iter()
                     .flat_map(|l| l.clubs.iter().map(|c| c.club.index))
@@ -98,6 +124,8 @@ impl Pes6App {
                     named_players,
                     free_slots,
                     leagues,
+                    all_clubs_editor,
+                    fotmob_matches,
                 }));
             }
             Err(e) => {
@@ -120,6 +148,12 @@ impl Pes6App {
             ids.sort_unstable();
             Some(ids)
         };
+        self.options.custom_club_urls = self
+            .custom_urls
+            .iter()
+            .filter(|(_, v)| !v.trim().is_empty())
+            .map(|(&k, v)| (k, v.trim().to_owned()))
+            .collect();
 
         let progress = Arc::new(Mutex::new(ProgressEvent {
             stage: "Iniciando".to_owned(),
@@ -185,7 +219,7 @@ impl eframe::App for Pes6App {
                     ui.horizontal(|ui| {
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut self.save_input)
-                                .desired_width(490.0)
+                                .desired_width(540.0)
                                 .hint_text("Selecciona tu archivo KONAMI-WIN32PES6OPT..."),
                         );
                         if edit.lost_focus() {
@@ -205,11 +239,14 @@ impl eframe::App for Pes6App {
                     ui.add_space(4.0);
                     match &self.file_summary {
                         Some(Ok(sum)) => {
+                            let matched_n = sum.fotmob_matches.len();
+                            let unmatched_n = sum.clubs.saturating_sub(matched_n);
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "✓ Option File válido — {} clubes en {} ligas, {} jugadores, {} slots libres",
+                                    "✓ Option File válido — {} clubes ({} en FotMob, {} sin FotMob), {} jugadores, {} slots libres",
                                     sum.clubs,
-                                    sum.leagues.len(),
+                                    matched_n,
+                                    unmatched_n,
                                     sum.named_players,
                                     sum.free_slots
                                 ))
@@ -232,7 +269,7 @@ impl eframe::App for Pes6App {
                         }
                     }
 
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                     ui.separator();
                     ui.add_space(4.0);
 
@@ -271,7 +308,34 @@ impl eframe::App for Pes6App {
                         });
                     }
 
-                    // League-grouped club selector
+                    // Fallback source selector when a club is NOT in FotMob
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Si un club no existe en FotMob:").strong(),
+                        );
+                        egui::ComboBox::from_id_salt("fallback_source_combo")
+                            .selected_text(self.options.fallback_source.label())
+                            .width(380.0)
+                            .show_ui(ui, |ui| {
+                                for src in [
+                                    FallbackSource::Auto,
+                                    FallbackSource::WikipediaEs,
+                                    FallbackSource::WikipediaEn,
+                                    FallbackSource::Transfermarkt,
+                                    FallbackSource::BeSoccer,
+                                    FallbackSource::None,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.options.fallback_source,
+                                        src,
+                                        src.label(),
+                                    );
+                                }
+                            });
+                    });
+
+                    // Club selector (By League or Exact Editor Order [000..139])
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Equipos a actualizar:").strong());
@@ -279,32 +343,47 @@ impl eframe::App for Pes6App {
                         ui.radio_value(
                             &mut self.all_clubs,
                             false,
-                            "Elegir equipos puntuales por liga",
+                            "Elegir equipos puntuales",
                         );
                     });
 
                     if !self.all_clubs {
                         if let Some(Ok(sum)) = &self.file_summary {
                             let leagues = sum.leagues.clone();
+                            let editor_list = sum.all_clubs_editor.clone();
+                            let fm_map = sum.fotmob_matches.clone();
+
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
+                                ui.selectable_value(
+                                    &mut self.club_view,
+                                    ClubViewMode::ByLeague,
+                                    "Por ligas",
+                                );
+                                ui.selectable_value(
+                                    &mut self.club_view,
+                                    ClubViewMode::EditorOrder,
+                                    "Orden Editor [000..139]",
+                                );
+                                ui.separator();
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.club_search)
-                                        .desired_width(220.0)
+                                        .desired_width(165.0)
                                         .hint_text("Buscar equipo..."),
                                 );
-                                if ui.button("Todos").clicked() {
+                                ui.checkbox(&mut self.only_unmatched_filter, "Solo sin FotMob");
+                                if ui.small_button("Todos").clicked() {
                                     self.selected_club_ids = leagues
                                         .iter()
                                         .flat_map(|l| l.clubs.iter().map(|c| c.club.index))
                                         .collect();
                                 }
-                                if ui.button("Ninguno").clicked() {
+                                if ui.small_button("Ninguno").clicked() {
                                     self.selected_club_ids.clear();
                                 }
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "{} seleccionados",
+                                        "({} sel.)",
                                         self.selected_club_ids.len()
                                     ))
                                     .weak(),
@@ -315,67 +394,136 @@ impl eframe::App for Pes6App {
                             ui.add_space(4.0);
                             egui::ScrollArea::vertical()
                                 .id_salt("league_club_selector")
-                                .max_height(220.0)
-                                .show(ui, |ui| {
-                                    for (l_idx, league) in leagues.iter().enumerate() {
-                                        let matching: Vec<_> = league
-                                            .clubs
-                                            .iter()
-                                            .filter(|c| {
-                                                query.is_empty()
-                                                    || c.club
-                                                        .name
-                                                        .to_lowercase()
-                                                        .contains(&query)
-                                                    || c.club
-                                                        .tla
-                                                        .to_lowercase()
-                                                        .contains(&query)
-                                            })
-                                            .collect();
-                                        if matching.is_empty() {
-                                            continue;
-                                        }
-                                        let sel_in_league = league
-                                            .clubs
-                                            .iter()
-                                            .filter(|c| {
-                                                self.selected_club_ids.contains(&c.club.index)
-                                            })
-                                            .count();
-                                        let header = format!(
-                                            "{} ({}/{})",
-                                            league.name,
-                                            sel_in_league,
-                                            league.clubs.len()
-                                        );
-                                        let collapsing = egui::CollapsingHeader::new(header)
-                                            .id_salt(("league_hdr", l_idx))
-                                            .default_open(!query.is_empty() || l_idx == 0);
-                                        collapsing.show(ui, |ui| {
+                                .max_height(240.0)
+                                .show(ui, |ui| match self.club_view {
+                                    ClubViewMode::EditorOrder => {
+                                        for item in &editor_list {
+                                            let id = item.club.index;
+                                            let has_fm = fm_map.contains_key(&id);
+                                            if self.only_unmatched_filter && has_fm {
+                                                continue;
+                                            }
+                                            if !query.is_empty()
+                                                && !item.club.name.to_lowercase().contains(&query)
+                                                && !item.club.tla.to_lowercase().contains(&query)
+                                                && !format!("{id:03}").contains(&query)
+                                            {
+                                                continue;
+                                            }
                                             ui.horizontal(|ui| {
-                                                if ui.small_button("Toda la liga").clicked() {
-                                                    for c in &league.clubs {
-                                                        self.selected_club_ids.insert(c.club.index);
+                                                let mut checked =
+                                                    self.selected_club_ids.contains(&id);
+                                                let label = format!(
+                                                    "[{id:03}] {} ({}) — {} jug.",
+                                                    item.club.name,
+                                                    item.club.tla,
+                                                    item.player_count
+                                                );
+                                                if ui.checkbox(&mut checked, label).changed() {
+                                                    if checked {
+                                                        self.selected_club_ids.insert(id);
+                                                    } else {
+                                                        self.selected_club_ids.remove(&id);
                                                     }
                                                 }
-                                                if ui.small_button("Quitar liga").clicked() {
-                                                    for c in &league.clubs {
-                                                        self.selected_club_ids
-                                                            .remove(&c.club.index);
-                                                    }
+                                                if has_fm {
+                                                    ui.label(
+                                                        egui::RichText::new("✓ FotMob")
+                                                            .small()
+                                                            .color(egui::Color32::from_rgb(
+                                                                100, 210, 120,
+                                                            )),
+                                                    );
+                                                } else if item.player_count > 0 {
+                                                    ui.label(
+                                                        egui::RichText::new("⚠ Sin FotMob")
+                                                            .small()
+                                                            .color(egui::Color32::from_rgb(
+                                                                240, 190, 80,
+                                                            )),
+                                                    );
+                                                    let entry =
+                                                        self.custom_urls.entry(id).or_default();
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(entry)
+                                                            .desired_width(180.0)
+                                                            .hint_text(
+                                                                "URL opcional (Wiki/TM)...",
+                                                            ),
+                                                    );
                                                 }
                                             });
-                                            egui::Grid::new(("league_grid", l_idx))
-                                                .num_columns(2)
-                                                .spacing([18.0, 2.0])
-                                                .show(ui, |ui| {
-                                                    for (i, item) in matching.iter().enumerate() {
-                                                        let id = item.club.index;
-                                                        let mut checked =
-                                                            self.selected_club_ids.contains(&id);
+                                        }
+                                    }
+                                    ClubViewMode::ByLeague => {
+                                        for (l_idx, league) in leagues.iter().enumerate() {
+                                            let matching: Vec<_> = league
+                                                .clubs
+                                                .iter()
+                                                .filter(|c| {
+                                                    if self.only_unmatched_filter
+                                                        && fm_map.contains_key(&c.club.index)
+                                                    {
+                                                        return false;
+                                                    }
+                                                    query.is_empty()
+                                                        || c.club
+                                                            .name
+                                                            .to_lowercase()
+                                                            .contains(&query)
+                                                        || c.club
+                                                            .tla
+                                                            .to_lowercase()
+                                                            .contains(&query)
+                                                })
+                                                .collect();
+                                            if matching.is_empty() {
+                                                continue;
+                                            }
+                                            let sel_in_league = league
+                                                .clubs
+                                                .iter()
+                                                .filter(|c| {
+                                                    self.selected_club_ids.contains(&c.club.index)
+                                                })
+                                                .count();
+                                            let header = format!(
+                                                "{} ({}/{})",
+                                                league.name,
+                                                sel_in_league,
+                                                league.clubs.len()
+                                            );
+                                            let collapsing = egui::CollapsingHeader::new(header)
+                                                .id_salt(("league_hdr", l_idx))
+                                                .default_open(
+                                                    !query.is_empty()
+                                                        || self.only_unmatched_filter
+                                                        || l_idx == 0,
+                                                );
+                                            collapsing.show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    if ui.small_button("Toda la liga").clicked() {
+                                                        for c in &league.clubs {
+                                                            self.selected_club_ids
+                                                                .insert(c.club.index);
+                                                        }
+                                                    }
+                                                    if ui.small_button("Quitar liga").clicked() {
+                                                        for c in &league.clubs {
+                                                            self.selected_club_ids
+                                                                .remove(&c.club.index);
+                                                        }
+                                                    }
+                                                });
+                                                for item in &matching {
+                                                    let id = item.club.index;
+                                                    let has_fm = fm_map.contains_key(&id);
+                                                    ui.horizontal(|ui| {
+                                                        let mut checked = self
+                                                            .selected_club_ids
+                                                            .contains(&id);
                                                         let label = format!(
-                                                            "{} ({})",
+                                                            "[{id:03}] {} ({})",
                                                             item.club.name, item.player_count
                                                         );
                                                         if ui
@@ -388,18 +536,48 @@ impl eframe::App for Pes6App {
                                                                 self.selected_club_ids.remove(&id);
                                                             }
                                                         }
-                                                        if i % 2 == 1 {
-                                                            ui.end_row();
+                                                        if has_fm {
+                                                            ui.label(
+                                                                egui::RichText::new("✓ FotMob")
+                                                                    .small()
+                                                                    .color(
+                                                                        egui::Color32::from_rgb(
+                                                                            100, 210, 120,
+                                                                        ),
+                                                                    ),
+                                                            );
+                                                        } else {
+                                                            ui.label(
+                                                                egui::RichText::new("⚠ Sin FotMob")
+                                                                    .small()
+                                                                    .color(
+                                                                        egui::Color32::from_rgb(
+                                                                            240, 190, 80,
+                                                                        ),
+                                                                    ),
+                                                            );
+                                                            let entry = self
+                                                                .custom_urls
+                                                                .entry(id)
+                                                                .or_default();
+                                                            ui.add(
+                                                                egui::TextEdit::singleline(entry)
+                                                                    .desired_width(185.0)
+                                                                    .hint_text(
+                                                                        "URL opcional (Wiki/TM)...",
+                                                                    ),
+                                                            );
                                                         }
-                                                    }
-                                                });
-                                        });
+                                                    });
+                                                }
+                                            });
+                                        }
                                     }
                                 });
                         }
                     }
 
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
                     let valid_file = matches!(self.file_summary, Some(Ok(_)));
                     let has_targets = self.all_clubs || !self.selected_club_ids.is_empty();
                     let can_run = valid_file && has_targets;
@@ -426,7 +604,7 @@ impl eframe::App for Pes6App {
                         }
                     });
 
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     ui.label(
                         egui::RichText::new(
                             "Cierra PES 6 antes de actualizar. Siempre se guarda un backup automático antes de escribir.",
@@ -563,8 +741,8 @@ impl eframe::App for Pes6App {
 pub fn launch_gui(initial_save: Option<PathBuf>) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([680.0, 620.0])
-            .with_min_inner_size([560.0, 480.0]),
+            .with_inner_size([740.0, 660.0])
+            .with_min_inner_size([600.0, 500.0]),
         ..Default::default()
     };
     eframe::run_native(

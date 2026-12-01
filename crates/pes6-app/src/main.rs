@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use pes6_engine::{ProgressEvent, UpdateOptions, discover_option_files};
+use pes6_engine::{
+    FallbackSource, ProgressEvent, UpdateOptions, discover_option_files, preview_fotmob_matches,
+};
 use pes6_save::OptionFile;
 
 #[derive(Parser)]
@@ -42,6 +44,9 @@ enum Commands {
         /// Lista separada por comas de equipos puntuales a actualizar (ej: "Colo-Colo,Real Madrid")
         #[arg(long)]
         clubs: Option<String>,
+        /// Fuente alternativa si un club no existe en FotMob (auto|wikipedia-es|wikipedia-en|transfermarkt|besoccer|none)
+        #[arg(long, default_value = "auto")]
+        fallback: String,
         /// Limitar cantidad de clubes a procesar (útil para pruebas rápidas)
         #[arg(long)]
         max_clubs: Option<usize>,
@@ -109,12 +114,18 @@ fn main() -> Result<()> {
                 reg.len(),
                 free
             );
+            let fm_matches = preview_fotmob_matches(&clubs);
             for league in of.club_leagues() {
                 println!("\n=== {} ({} clubes) ===", league.name, league.clubs.len());
                 for item in league.clubs {
+                    let badge = if fm_matches.contains_key(&item.club.index) {
+                        "✓ FotMob"
+                    } else {
+                        "⚠ Sin FotMob"
+                    };
                     println!(
-                        "  [{:03}] {:<32} ({:<3}) — {:>2} players",
-                        item.club.index, item.club.name, item.club.tla, item.player_count
+                        "  [{:03}] {:<32} ({:<3}) — {:>2} jug.  [{}]",
+                        item.club.index, item.club.name, item.club.tla, item.player_count, badge
                     );
                 }
             }
@@ -126,8 +137,14 @@ fn main() -> Result<()> {
             no_create,
             no_cross_check,
             clubs,
+            fallback,
             max_clubs,
         }) => {
+            let fallback_source = FallbackSource::parse_cli(&fallback).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Valor inválido para --fallback: '{fallback}'. Usa auto, wikipedia-es, wikipedia-en, transfermarkt, besoccer o none"
+                )
+            })?;
             let save_path = save
                 .or_else(|| discover_option_files().into_iter().next())
                 .ok_or_else(|| anyhow::anyhow!("No se encontró KONAMI-WIN32PES6OPT; usa --save <ruta>"))?;
@@ -163,6 +180,7 @@ fn main() -> Result<()> {
                 create_missing_players: !no_create,
                 cross_check_sources: !no_cross_check,
                 selected_clubs,
+                fallback_source,
                 max_clubs,
                 ..UpdateOptions::default()
             };

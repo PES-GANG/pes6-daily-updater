@@ -23,8 +23,25 @@ use pes6_save::{
 };
 
 use crate::config::{ProgressEvent, RunReport, UpdateOptions};
+use crate::fallback_sources::{FallbackSource, fetch_fallback_squad};
 use crate::matcher::{PlayerIndex, match_clubs};
 use crate::paths::{cache_dir, catalog_cache_path, create_backup, save_report};
+
+/// Quickly check which PES 6 clubs match the locally cached FotMob catalog (no network I/O).
+/// Returns `club_index -> fotmob_name`.
+pub fn preview_fotmob_matches(clubs: &[pes6_save::Pes6Club]) -> HashMap<usize, String> {
+    let path = catalog_cache_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    let Ok(catalog) = team_index::parse_catalog(&text) else {
+        return HashMap::new();
+    };
+    match_clubs(clubs, &catalog)
+        .into_iter()
+        .map(|m| (m.pes6_club.index, m.fotmob_name))
+        .collect()
+}
 
 pub type ProgressCallback = Arc<dyn Fn(ProgressEvent) + Send + Sync>;
 
@@ -141,47 +158,114 @@ pub async fn run_update(
     if let Some(limit) = options.max_clubs {
         matched.truncate(limit);
     }
-    report.matched_clubs = matched.len();
-    if matched.is_empty() {
-        report
-            .warnings
-            .push("No PES 6 clubs matched FotMob's catalog.".to_owned());
-        return Ok(report);
-    }
 
-    let club_by_fotmob: HashMap<i64, (usize, String)> = matched
+    // Identify clubs requested (or active) that did NOT match FotMob, so we can query fallback sources
+    let matched_indices: HashSet<usize> = matched.iter().map(|m| m.pes6_club.index).collect();
+    let unmatched_clubs: Vec<&pes6_save::Pes6Club> = clubs
+        .iter()
+        .filter(|c| {
+            let active = !c.name.trim().is_empty()
+                && !c.name.starts_with("Edited ")
+                && !c.name.starts_with("Team ");
+            if !active || matched_indices.contains(&c.index) {
+                return false;
+            }
+            match &options.selected_clubs {
+                Some(allowed) => allowed.contains(&c.index),
+                None => options.fallback_source != FallbackSource::None
+                    || options.custom_club_urls.contains_key(&c.index),
+            }
+        })
+        .collect();
+
+    report.matched_clubs = matched.len();
+
+    let mut club_by_fotmob: HashMap<i64, (usize, String)> = matched
         .iter()
         .map(|m| (m.fotmob_id, (m.pes6_club.index, m.pes6_club.name.clone())))
         .collect();
     let fotmob_ids: Vec<i64> = matched.iter().map(|m| m.fotmob_id).collect();
 
     // 4. Fetch live FotMob payloads (squads, transfers, formations, captains)
-    let scraper = FotmobScraper::new(
-        http.clone(),
-        FotmobOptions {
-            cache_dir: Some(cache_dir().join("fotmob_teams")),
-            cache_ttl: Duration::hours(12),
-            club_concurrency: 4,
-            club_cooldown: StdDuration::from_millis(300),
-            ..FotmobOptions::default()
-        },
-    );
+    let mut scrape = if !fotmob_ids.is_empty() {
+        let scraper = FotmobScraper::new(
+            http.clone(),
+            FotmobOptions {
+                cache_dir: Some(cache_dir().join("fotmob_teams")),
+                cache_ttl: Duration::hours(12),
+                club_concurrency: 4,
+                club_cooldown: StdDuration::from_millis(300),
+                ..FotmobOptions::default()
+            },
+        );
 
-    let req = ClubsRequest {
-        since: None,
-        window: Window::default(),
-        skip_match_formations: !options.formations,
+        let req = ClubsRequest {
+            since: None,
+            window: Window::default(),
+            skip_match_formations: !options.formations,
+        };
+
+        let cb_clone = progress.clone();
+        let on_club = move |msg: &str, idx: usize, total: usize| {
+            emit(&cb_clone, "Fetching live data", msg.to_owned(), idx, total);
+        };
+
+        scraper
+            .fetch_clubs(&fotmob_ids, &req, Utc::now(), Some(&on_club))
+            .await
+            .context("Failed to fetch live club data from FotMob")?
+    } else {
+        fl_sources::model::ScrapeResult::default()
     };
 
-    let cb_clone = progress.clone();
-    let on_club = move |msg: &str, idx: usize, total: usize| {
-        emit(&cb_clone, "Fetching live data", msg.to_owned(), idx, total);
-    };
+    // 4a. Fallback sources for clubs not present in FotMob (e.g., Provincial Ovalle via Wikipedia ES)
+    if !unmatched_clubs.is_empty()
+        && (options.fallback_source != FallbackSource::None || !options.custom_club_urls.is_empty())
+    {
+        let mut fallback_hits = 0usize;
+        let total_unmatched = unmatched_clubs.len();
+        for (i, club) in unmatched_clubs.iter().enumerate() {
+            emit(
+                &progress,
+                "Fuentes alternativas",
+                format!(
+                    "Buscando {} en fuentes alternativas ({}/{total_unmatched})...",
+                    club.name,
+                    i + 1
+                ),
+                i + 1,
+                total_unmatched,
+            );
+            let custom_url = options.custom_club_urls.get(&club.index).map(String::as_str);
+            if let Some((snap, provider)) =
+                fetch_fallback_squad(&http, &club.name, club.index, options.fallback_source, custom_url)
+                    .await
+            {
+                club_by_fotmob.insert(snap.team_id_fotmob, (club.index, club.name.clone()));
+                report.sources_summary.push(format!(
+                    "Fallback {provider}: {} ({} jugadores)",
+                    club.name,
+                    snap.members.len()
+                ));
+                scrape.squad_snapshots.push(snap);
+                fallback_hits += 1;
+            } else {
+                report.warnings.push(format!(
+                    "{}: no encontrado en FotMob ni en {}",
+                    club.name,
+                    options.fallback_source.label()
+                ));
+            }
+        }
+        report.matched_clubs += fallback_hits;
+    }
 
-    let scrape = scraper
-        .fetch_clubs(&fotmob_ids, &req, Utc::now(), Some(&on_club))
-        .await
-        .context("Failed to fetch live club data from FotMob")?;
+    if scrape.squad_snapshots.is_empty() {
+        report
+            .warnings
+            .push("Ningún club seleccionado pudo obtener plantilla desde FotMob ni fuentes alternativas.".to_owned());
+        return Ok(report);
+    }
 
     report.scraped_clubs = scrape.squad_snapshots.len();
     report.sources_summary.push(format!(

@@ -1,8 +1,11 @@
 //! Configuration, progress callbacks, and result report types for PES 6 Daily Edit.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
+use crate::fallback_sources::FallbackSource;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateOptions {
@@ -19,6 +22,10 @@ pub struct UpdateOptions {
     /// Optional explicit set of PES 6 club indices (`0..140`) to update.
     /// `None` means all matched clubs.
     pub selected_clubs: Option<Vec<usize>>,
+    /// Fallback source to use when a club does not exist in FotMob.
+    pub fallback_source: FallbackSource,
+    /// Optional per-club custom source URL (Wikipedia / Transfermarkt / BeSoccer / etc.).
+    pub custom_club_urls: HashMap<usize, String>,
     /// Optional limit on number of clubs to process (None = all matched clubs).
     pub max_clubs: Option<usize>,
 }
@@ -37,6 +44,8 @@ impl Default for UpdateOptions {
             lineups: true,
             preview: false,
             selected_clubs: None,
+            fallback_source: FallbackSource::Auto,
+            custom_club_urls: HashMap::new(),
             max_clubs: None,
         }
     }
