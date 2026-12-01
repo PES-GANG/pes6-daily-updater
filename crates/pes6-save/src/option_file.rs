@@ -375,6 +375,11 @@ impl OptionFile {
         )
     }
 
+    /// Decode a club's custom 64x64 RGBA emblem from the Option File (if assigned).
+    pub fn club_emblem_rgba(&self, club_idx: usize) -> Option<(usize, usize, Vec<u8>)> {
+        crate::club::read_club_emblem_rgba(&self.data, club_idx)
+    }
+
     /// Build a visual preview snapshot of how a club's Starting XI, bench, formation coordinates,
     /// shirt numbers, and captain currently look in this Option File.
     pub fn club_lineup_preview(&self, club_idx: usize) -> Vec<Pes6ClubSlotPreview> {

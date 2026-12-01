@@ -18,5 +18,7 @@ clap = { version = "4", features = ["derive"] }
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 rfd = "0.15"
 opener = "0.7"
+image = { version = "0.25", default-features = false, features = ["png"] }
+reqwest.workspace = true
 tokio.workspace = true
 tracing.workspace = true
