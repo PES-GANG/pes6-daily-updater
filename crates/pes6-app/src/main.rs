@@ -39,6 +39,9 @@ enum Commands {
         /// No contrastar con fuentes secundarias (solo FotMob)
         #[arg(long)]
         no_cross_check: bool,
+        /// Lista separada por comas de equipos puntuales a actualizar (ej: "Colo-Colo,Real Madrid")
+        #[arg(long)]
+        clubs: Option<String>,
         /// Limitar cantidad de clubes a procesar (útil para pruebas rápidas)
         #[arg(long)]
         max_clubs: Option<usize>,
@@ -106,9 +109,14 @@ fn main() -> Result<()> {
                 reg.len(),
                 free
             );
-            for c in &clubs {
-                let sq = of.club_squad(c.index);
-                println!("  [{:03}] {:<32} ({:<3}) — {:>2} players", c.index, c.name, c.tla, sq.len());
+            for league in of.club_leagues() {
+                println!("\n=== {} ({} clubes) ===", league.name, league.clubs.len());
+                for item in league.clubs {
+                    println!(
+                        "  [{:03}] {:<32} ({:<3}) — {:>2} players",
+                        item.club.index, item.club.name, item.club.tla, item.player_count
+                    );
+                }
             }
             Ok(())
         }
@@ -117,17 +125,44 @@ fn main() -> Result<()> {
             preview,
             no_create,
             no_cross_check,
+            clubs,
             max_clubs,
         }) => {
             let save_path = save
                 .or_else(|| discover_option_files().into_iter().next())
                 .ok_or_else(|| anyhow::anyhow!("No se encontró KONAMI-WIN32PES6OPT; usa --save <ruta>"))?;
 
+            let selected_clubs = if let Some(filter) = clubs {
+                let of = OptionFile::load(&save_path)?;
+                let queries: Vec<String> = filter
+                    .split(',')
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let mut ids = Vec::new();
+                for c in of.clubs() {
+                    let cname = c.name.to_lowercase();
+                    if queries
+                        .iter()
+                        .any(|q| cname.contains(q) || q == &c.index.to_string())
+                    {
+                        ids.push(c.index);
+                    }
+                }
+                if ids.is_empty() {
+                    anyhow::bail!("Ningún club del Option File coincide con --clubs \"{filter}\"");
+                }
+                Some(ids)
+            } else {
+                None
+            };
+
             let opts = UpdateOptions {
                 save_path,
                 preview,
                 create_missing_players: !no_create,
                 cross_check_sources: !no_cross_check,
+                selected_clubs,
                 max_clubs,
                 ..UpdateOptions::default()
             };

@@ -134,6 +134,10 @@ pub async fn run_update(
         1,
     );
     let mut matched = match_clubs(&clubs, &catalog);
+    if let Some(ref allowed) = options.selected_clubs {
+        let allowed_set: HashSet<usize> = allowed.iter().copied().collect();
+        matched.retain(|m| allowed_set.contains(&m.pes6_club.index));
+    }
     if let Some(limit) = options.max_clubs {
         matched.truncate(limit);
     }

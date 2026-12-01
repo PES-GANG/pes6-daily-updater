@@ -112,6 +112,10 @@ impl OptionFile {
         read_all_clubs(&self.data)
     }
 
+    pub fn club_leagues(&self) -> Vec<crate::league::Pes6LeagueGroup> {
+        crate::league::read_club_leagues(&self.data)
+    }
+
     pub fn players(&self) -> Vec<Pes6Player> {
         all_player_ids()
             .filter_map(|id| Pes6Player::read(&self.data, id))

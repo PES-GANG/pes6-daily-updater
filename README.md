@@ -20,6 +20,7 @@ Agradecimientos también a **Compulsion** (*PESFan Editor*) y **PeterC10** (*COF
 
 ## ✨ Qué actualiza
 
+- **Selección de equipos por liga:** actualiza todos los clubes o elige equipos puntuales (o ligas completas) agrupados por liga desde la interfaz o con `--clubs`.
 - **Traspasos y plantillas:** altas, cesiones, regresos y bajas respetando el límite de 32 jugadores por club de PES 6.
 - **Contraste multifuente:** utiliza **FotMob** como fuente principal (con fallback automático SSR `__NEXT_DATA__`) y contrasta/reconcilia traspasos contra **Wikipedia, Transfermarkt, Sortitoutsi, BeSoccer, Sofascore y Soccerway**.
 - **Datos de jugadores:** actualiza edad, nacionalidad y posición registrada/jugable.
@@ -50,6 +51,9 @@ PES6DailyEdit.exe inspect --save "C:\ruta\a\KONAMI-WIN32PES6OPT"
 
 # Vista previa sin modificar el archivo
 PES6DailyEdit.exe run --save "C:\ruta\a\KONAMI-WIN32PES6OPT" --preview
+
+# Actualizar solo equipos puntuales
+PES6DailyEdit.exe run --save "C:\ruta\a\KONAMI-WIN32PES6OPT" --clubs "Colo-Colo,Real Madrid" --preview
 
 # Actualizar el Option File (solo FotMob sin contraste multifuente: agregar --no-cross-check)
 PES6DailyEdit.exe run --save "C:\ruta\a\KONAMI-WIN32PES6OPT"

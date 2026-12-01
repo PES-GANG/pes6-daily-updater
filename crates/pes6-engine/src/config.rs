@@ -16,6 +16,9 @@ pub struct UpdateOptions {
     pub formations: bool,
     pub lineups: bool,
     pub preview: bool,
+    /// Optional explicit set of PES 6 club indices (`0..140`) to update.
+    /// `None` means all matched clubs.
+    pub selected_clubs: Option<Vec<usize>>,
     /// Optional limit on number of clubs to process (None = all matched clubs).
     pub max_clubs: Option<usize>,
 }
@@ -33,6 +36,7 @@ impl Default for UpdateOptions {
             formations: true,
             lineups: true,
             preview: false,
+            selected_clubs: None,
             max_clubs: None,
         }
     }
