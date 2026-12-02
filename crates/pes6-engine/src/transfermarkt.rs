@@ -1,11 +1,15 @@
 //! On-demand Transfermarkt club scraper (used when the user explicitly pastes a
-//! Transfermarkt club URL, e.g. `https://www.transfermarkt.com/ac-colina/leistungsdaten/verein/71953`).
+//! Transfermarkt club URL or links an entire league from Transfermarkt).
 //!
-//! - Squad & minutes played from `/<slug>/leistungsdaten/verein/<id>` (cached 12h).
-//! - Starters (`last_starters`) selected by highest minutes played (top 1 GK + top 10 outfield).
-//! - Modal formation from expanded fixtures `/<slug>/spielplandatum/verein/<id>/plus/1`.
+//! Full 17-factor PES 6 stat & lineup model from 3 expanded Transfermarkt pages (fetched in
+//! parallel and cached 12h on disk):
+//! 1. `/<slug>/leistungsdaten/verein/<id>/plus/1` — country, division tier, table position,
+//!    total club value, in_squad, appearances, goals, assists, cards, subs on/off, PPG, minutes.
+//! 2. `/<slug>/kader/verein/<id>/plus/1` — real height, preferred foot, joined year,
+//!    individual market value, and official captain (`kapitaenicon`).
+//! 3. `/<slug>/spielplandatum/verein/<id>/plus/1` — modal formation + team GF/PJ & GC/PJ.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration as StdDuration, SystemTime};
 
@@ -21,6 +25,13 @@ use crate::paths::{app_data_dir, cache_dir};
 pub struct TransfermarktClubRef {
     pub slug: String,
     pub verein_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransfermarktClubResult {
+    pub snapshot: SquadSnapshot,
+    pub captain: Option<String>,
+    pub context_label: String,
 }
 
 /// Extract `(slug, verein_id)` from any Transfermarkt club URL, e.g.:
@@ -66,10 +77,10 @@ pub fn save_transfermarkt_clubs(map: &HashMap<String, TransfermarktClubRef>) {
 fn tm_cache_path(verein_id: i64) -> PathBuf {
     cache_dir()
         .join("transfermarkt")
-        .join(format!("tm_{verein_id}.json"))
+        .join(format!("tm_v2_{verein_id}.json"))
 }
 
-fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<SquadSnapshot> {
+fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<TransfermarktClubResult> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?;
     if SystemTime::now().duration_since(modified).ok()? > ttl {
@@ -79,11 +90,11 @@ fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<SquadSnapshot> {
     serde_json::from_str(&text).ok()
 }
 
-fn write_cached_tm(path: &Path, snap: &SquadSnapshot) {
+fn write_cached_tm(path: &Path, res: &TransfermarktClubResult) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(json) = serde_json::to_string(snap) {
+    if let Ok(json) = serde_json::to_string(res) {
         let _ = std::fs::write(path, json);
     }
 }
@@ -132,9 +143,34 @@ fn map_tm_position(raw: &str) -> (&'static str, Option<&'static str>) {
     }
 }
 
-fn parse_minutes(raw: &str) -> u32 {
+fn parse_u32_cell(raw: &str) -> u32 {
     let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
     digits.parse::<u32>().unwrap_or(0)
+}
+
+fn parse_f64_cell(raw: &str) -> Option<f64> {
+    let cleaned = raw.trim().replace(',', ".");
+    if cleaned.is_empty() || cleaned == "-" {
+        return None;
+    }
+    cleaned.parse::<f64>().ok()
+}
+
+fn parse_height_cm(raw: &str) -> Option<u16> {
+    // Formats like "1,83m", "1.83 m", "183 cm"
+    let s = raw.trim().to_ascii_lowercase();
+    if !s.contains('m') {
+        return None;
+    }
+    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    let v = digits.parse::<u16>().ok()?;
+    (150..=215).contains(&v).then_some(v)
+}
+
+fn parse_joined_year(raw: &str) -> Option<i32> {
+    // Formats like "12/03/2026" or "Jul 1, 2023"
+    let re = Regex::new(r"\b(19\d{2}|20\d{2})\b").ok()?;
+    re.captures(raw)?.get(1)?.as_str().parse::<i32>().ok()
 }
 
 /// First-division PES 6 OVR baseline by country (based on FIFA ranking & domestic league strength).
@@ -157,7 +193,7 @@ fn country_first_tier_base_ovr(country: &str) -> i32 {
 }
 
 /// Parse club context (country, division tier 1..4, table position, total market value EUR)
-/// from Transfermarkt's header HTML (`div.data-header__club-info` & `div.data-header__market-value-wrapper`).
+/// from Transfermarkt's header HTML.
 fn parse_tm_club_context(html_str: &str) -> (String, u8, Option<u8>, i64) {
     let doc = Html::parse_document(html_str);
     let country = Selector::parse("div.data-header__club-info img.flaggenrahmen")
@@ -174,28 +210,32 @@ fn parse_tm_club_context(html_str: &str) -> (String, u8, Option<u8>, i64) {
         .map(|el| el.text().collect::<String>())
         .unwrap_or_default();
     let hl = header_text.to_ascii_lowercase();
-    let tier: u8 = if hl.contains("first tier") || hl.contains("primera división") || hl.contains("1. liga") {
+    let tier: u8 = if hl.contains("first tier")
+        || hl.contains("primera división")
+        || hl.contains("1. liga")
+    {
         1
-    } else if hl.contains("second tier") || hl.contains("segunda división") && !hl.contains("third tier") {
-        2
     } else if hl.contains("third tier") {
         3
     } else if hl.contains("fourth tier") || hl.contains("fifth tier") || hl.contains("sixth tier") {
         4
+    } else if hl.contains("second tier") || hl.contains("segunda división") {
+        2
     } else {
         2
     };
 
-    let table_pos = Regex::new(r"(?is)Table position:\s*(\d+)")
+    let table_pos = Regex::new(r"(?is)(?:Table position|Posición en la tabla):\s*(\d+)")
         .ok()
         .and_then(|re| re.captures(&header_text))
         .and_then(|c| c.get(1)?.as_str().parse::<u8>().ok());
 
-    let mv_text = Selector::parse("a.data-header__market-value-wrapper, div.data-header__market-value-wrapper")
-        .ok()
-        .and_then(|sel| doc.select(&sel).next())
-        .map(|el| el.text().collect::<String>())
-        .unwrap_or_default();
+    let mv_text =
+        Selector::parse("a.data-header__market-value-wrapper, div.data-header__market-value-wrapper")
+            .ok()
+            .and_then(|sel| doc.select(&sel).next())
+            .map(|el| el.text().collect::<String>())
+            .unwrap_or_default();
     let total_mv_eur = parse_eur_value(&mv_text);
 
     (country, tier, table_pos, total_mv_eur)
@@ -209,7 +249,10 @@ fn parse_eur_value(raw: &str) -> i64 {
     let Some(caps) = re.captures(raw) else {
         return 0;
     };
-    let num_str = caps.get(1).map(|m| m.as_str().replace(',', ".")).unwrap_or_default();
+    let num_str = caps
+        .get(1)
+        .map(|m| m.as_str().replace(',', "."))
+        .unwrap_or_default();
     let val: f64 = num_str.parse().unwrap_or(0.0);
     let unit = caps
         .get(2)
@@ -225,7 +268,7 @@ fn parse_eur_value(raw: &str) -> i64 {
 }
 
 /// Compute the club's baseline PES 6 OVR from FIFA country strength, division tier,
-/// total club market value, and league table position.
+/// total club market value, and expanded league table position curve.
 fn compute_club_base_ovr(country: &str, tier: u8, table_pos: Option<u8>, total_mv_eur: i64) -> i32 {
     let mut base = country_first_tier_base_ovr(country);
     base += match tier {
@@ -247,49 +290,49 @@ fn compute_club_base_ovr(country: &str, tier: u8, table_pos: Option<u8>, total_m
     } else {
         0
     };
+    // Expanded table position curve (+3 down to -2)
     if let Some(pos) = table_pos {
-        if pos <= 3 {
-            base += 1;
-        } else if pos >= 14 {
-            base -= 1;
-        }
+        base += match pos {
+            1 => 3,
+            2..=3 => 2,
+            4..=6 => 1,
+            7..=11 => 0,
+            12..=14 => -1,
+            _ => -2,
+        };
     }
-    base.clamp(58, 86)
+    base.clamp(58, 88)
 }
 
-/// Parse Transfermarkt `/<slug>/leistungsdaten/verein/<id>` HTML into `(members, starters_by_minutes)`.
-fn parse_squad_stats_html(html_str: &str) -> (Vec<SquadMember>, Vec<String>) {
-    let (country, tier, table_pos, total_mv_eur) = parse_tm_club_context(html_str);
-    let club_base_ovr = compute_club_base_ovr(&country, tier, table_pos, total_mv_eur);
+#[derive(Default)]
+struct KaderExtra {
+    height_cm: Option<u16>,
+    foot: Option<String>,
+    joined_year: Option<i32>,
+    market_value_eur: i64,
+    is_captain: bool,
+}
 
+/// Parse `/<slug>/kader/verein/<id>/plus/1` for height, foot, joined year,
+/// individual market value, and official captain (`kapitaenicon`).
+fn parse_kader_plus_html(html_str: &str) -> HashMap<String, KaderExtra> {
+    let mut map = HashMap::new();
     let doc = Html::parse_document(html_str);
     let Ok(row_sel) = Selector::parse("table.items > tbody > tr") else {
-        return (Vec::new(), Vec::new());
-    };
-    let Ok(num_sel) = Selector::parse("div.rn_nummer") else {
-        return (Vec::new(), Vec::new());
+        return map;
     };
     let Ok(name_desktop_sel) = Selector::parse("td.hauptlink span.hide-for-small a") else {
-        return (Vec::new(), Vec::new());
+        return map;
     };
     let Ok(name_fallback_sel) = Selector::parse("td.hauptlink a") else {
-        return (Vec::new(), Vec::new());
-    };
-    let Ok(inline_tr_sel) = Selector::parse("table.inline-table tr") else {
-        return (Vec::new(), Vec::new());
-    };
-    let Ok(flag_sel) = Selector::parse("img.flaggenrahmen") else {
-        return (Vec::new(), Vec::new());
+        return map;
     };
     let Ok(td_sel) = Selector::parse("td") else {
-        return (Vec::new(), Vec::new());
+        return map;
     };
-    let Ok(rechts_sel) = Selector::parse("td.rechts") else {
-        return (Vec::new(), Vec::new());
+    let Ok(cap_sel) = Selector::parse("span.kapitaenicon-table, span[title*=\"Captain\"], span[title*=\"Capit\"]") else {
+        return map;
     };
-
-    let mut parsed: Vec<(SquadMember, u32)> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
 
     for row in doc.select(&row_sel) {
         let name = row
@@ -302,7 +345,211 @@ fn parse_squad_stats_html(html_str: &str) -> (Vec<SquadMember>, Vec<String>) {
             continue;
         }
         let fold = fl_text::fold_text(&name);
-        if !seen.insert(fold) {
+        let mut extra = KaderExtra {
+            is_captain: row.select(&cap_sel).next().is_some(),
+            ..KaderExtra::default()
+        };
+
+        for td in row.select(&td_sel) {
+            let txt = td.text().collect::<String>();
+            let t = txt.trim();
+            if extra.height_cm.is_none() {
+                if let Some(h) = parse_height_cm(t) {
+                    extra.height_cm = Some(h);
+                    continue;
+                }
+            }
+            if extra.foot.is_none() {
+                match t.to_ascii_lowercase().as_str() {
+                    "left" | "izquierdo" => {
+                        extra.foot = Some("Left".to_owned());
+                        continue;
+                    }
+                    "right" | "derecho" => {
+                        extra.foot = Some("Right".to_owned());
+                        continue;
+                    }
+                    "both" | "ambidiestro" => {
+                        extra.foot = Some("Both".to_owned());
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if extra.joined_year.is_none() && t.contains('/') && !t.contains('(') {
+                extra.joined_year = parse_joined_year(t);
+            }
+            if t.contains('€') && td.value().classes().any(|c| c == "rechts") {
+                let mv = parse_eur_value(t);
+                if mv > 0 {
+                    extra.market_value_eur = mv;
+                }
+            }
+        }
+
+        map.insert(fold, extra);
+    }
+    map
+}
+
+struct FixturesSummary {
+    modal_formation: Option<String>,
+    gf_per_game: Option<f64>,
+    ga_per_game: Option<f64>,
+}
+
+/// Extract modal formation AND team GF/PJ + GC/PJ from Transfermarkt expanded fixtures HTML
+/// (`/spielplandatum/verein/<id>/plus/1`).
+fn parse_fixtures_summary_html(html_str: &str) -> FixturesSummary {
+    let doc = Html::parse_document(html_str);
+    let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut order = 0usize;
+
+    if let (Ok(td_sel), Ok(form_re)) = (
+        Selector::parse("td.zentriert"),
+        Regex::new(r"^([345]-[1-5]-[1-5](?:-[1-3])?)\b"),
+    ) {
+        for td in doc.select(&td_sel) {
+            let txt = td.text().collect::<String>();
+            let trimmed = txt.trim();
+            if let Some(caps) = form_re.captures(trimmed) {
+                if let Some(m) = caps.get(1) {
+                    order += 1;
+                    let entry = counts.entry(m.as_str().to_owned()).or_insert((0, 0));
+                    entry.0 += 1;
+                    entry.1 = order;
+                }
+            }
+        }
+    }
+
+    let modal_formation = counts
+        .into_iter()
+        .max_by_key(|(_, (cnt, last_seen))| (*cnt, *last_seen))
+        .map(|(f, _)| f);
+
+    // Parse match scores (with H/A venue) for team GF/PJ & GC/PJ
+    let mut gf = 0u32;
+    let mut ga = 0u32;
+    let mut played = 0u32;
+    if let (Ok(tr_sel), Ok(td_sel), Ok(score_re)) = (
+        Selector::parse("div.responsive-table table tbody tr"),
+        Selector::parse("td"),
+        Regex::new(r"^(\d+)\s*:\s*(\d+)$"),
+    ) {
+        for tr in doc.select(&tr_sel) {
+            let mut venue: Option<&str> = None;
+            let mut score: Option<(u32, u32)> = None;
+            for td in tr.select(&td_sel) {
+                let txt = td.text().collect::<String>();
+                let t = txt.trim();
+                if t == "H" || t == "A" {
+                    venue = Some(if t == "H" { "H" } else { "A" });
+                } else if let Some(c) = score_re.captures(t) {
+                    if let (Ok(a), Ok(b)) = (c[1].parse::<u32>(), c[2].parse::<u32>()) {
+                        score = Some((a, b));
+                    }
+                }
+            }
+            if let (Some(v), Some((s1, s2))) = (venue, score) {
+                if v == "H" {
+                    gf += s1;
+                    ga += s2;
+                } else {
+                    gf += s2;
+                    ga += s1;
+                }
+                played += 1;
+            }
+        }
+    }
+
+    let (gf_per_game, ga_per_game) = if played >= 3 {
+        (
+            Some(f64::from(gf) / f64::from(played)),
+            Some(f64::from(ga) / f64::from(played)),
+        )
+    } else {
+        (None, None)
+    };
+
+    FixturesSummary {
+        modal_formation,
+        gf_per_game,
+        ga_per_game,
+    }
+}
+
+struct RawPlayerRow {
+    member: SquadMember,
+    in_squad: u32,
+    appearances: u32,
+    subs_on: u32,
+    subs_off: u32,
+    ppg: Option<f64>,
+    minutes: u32,
+    joined_year: Option<i32>,
+    is_captain_icon: bool,
+}
+
+/// Parse `/leistungsdaten/verein/<id>/plus/1` + merge `kader/plus/1` + `fixtures` into the
+/// complete 17-factor PES 6 squad model.
+fn build_full_tm_squad(
+    stats_html: &str,
+    kader_map: &HashMap<String, KaderExtra>,
+    fix: &FixturesSummary,
+) -> (Vec<SquadMember>, Vec<String>, Option<String>, String) {
+    let (country, tier, table_pos, total_mv_eur) = parse_tm_club_context(stats_html);
+    let club_base_ovr = compute_club_base_ovr(&country, tier, table_pos, total_mv_eur);
+
+    let mut ctx_parts = Vec::new();
+    if !country.is_empty() {
+        ctx_parts.push(country.clone());
+    }
+    ctx_parts.push(format!("T{tier}"));
+    if let Some(pos) = table_pos {
+        ctx_parts.push(format!("#{pos}"));
+    }
+    let context_label = ctx_parts.join(" ");
+
+    let doc = Html::parse_document(stats_html);
+    let Ok(row_sel) = Selector::parse("table.items > tbody > tr") else {
+        return (Vec::new(), Vec::new(), None, context_label);
+    };
+    let Ok(num_sel) = Selector::parse("div.rn_nummer") else {
+        return (Vec::new(), Vec::new(), None, context_label);
+    };
+    let Ok(name_desktop_sel) = Selector::parse("td.hauptlink span.hide-for-small a") else {
+        return (Vec::new(), Vec::new(), None, context_label);
+    };
+    let Ok(name_fallback_sel) = Selector::parse("td.hauptlink a") else {
+        return (Vec::new(), Vec::new(), None, context_label);
+    };
+    let Ok(inline_tr_sel) = Selector::parse("table.inline-table tr") else {
+        return (Vec::new(), Vec::new(), None, context_label);
+    };
+    let Ok(flag_sel) = Selector::parse("img.flaggenrahmen") else {
+        return (Vec::new(), Vec::new(), None, context_label);
+    };
+    let Ok(td_sel) = Selector::parse("td") else {
+        return (Vec::new(), Vec::new(), None, context_label);
+    };
+
+    let mut rows: Vec<RawPlayerRow> = Vec::new();
+    let mut seen = HashSet::new();
+
+    for row in doc.select(&row_sel) {
+        let name = row
+            .select(&name_desktop_sel)
+            .next()
+            .or_else(|| row.select(&name_fallback_sel).next())
+            .map(|el| el.text().collect::<String>().trim().to_owned())
+            .unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
+        let fold = fl_text::fold_text(&name);
+        if !seen.insert(fold.clone()) {
             continue;
         }
 
@@ -328,108 +575,296 @@ fn parse_squad_stats_html(html_str: &str) -> (Vec<SquadMember>, Vec<String>) {
             .trim()
             .to_owned();
 
-        // Direct child tds after inline-table: age is the first centered 2-digit number (15..=48)
-        let mut age = 0u32;
-        let mut centered_nums: Vec<u32> = Vec::new();
-        for td in row.select(&td_sel) {
-            if td.value().classes().any(|c| c == "zentriert") {
-                let txt = td.text().collect::<String>();
-                let trimmed = txt.trim();
-                if let Ok(v) = trimmed.parse::<u32>() {
-                    if age == 0 && (15..=48).contains(&v) {
-                        age = v;
-                    } else {
-                        centered_nums.push(v);
-                    }
-                }
-            }
-        }
-        // In standard TM leistungsdaten table, goals is typically the last centered integer before minutes
-        let goals = centered_nums.last().copied().filter(|&g| g <= 50).unwrap_or(0);
+        // Collect direct stat cells after the inline-table (in leistungsdaten/plus/1):
+        // [Age, Nat, InSquad, Apps, Goals, Assists, Yellow, 2ndYellow, Red, SubsOn, SubsOff, PPG, Mins]
+        let direct_tds: Vec<String> = row
+            .children()
+            .filter_map(scraper::ElementRef::wrap)
+            .filter(|el| el.value().name() == "td")
+            .map(|td| td.text().collect::<String>().trim().to_owned())
+            .collect();
 
-        let minutes = row
-            .select(&rechts_sel)
-            .filter_map(|td| {
-                let t = td.text().collect::<String>();
-                let trimmed = t.trim();
-                if trimmed.contains('\'') {
-                    Some(parse_minutes(trimmed))
-                } else {
-                    None
-                }
-            })
-            .next()
+        // Find index of Age cell (usually index 2)
+        let age = direct_tds
+            .get(2)
+            .map(|s| parse_u32_cell(s))
+            .filter(|&a| (15..=48).contains(&a))
             .unwrap_or(0);
 
-        parsed.push((
-            SquadMember {
+        // In /plus/1 there are 15 direct <td>s:
+        // 0=#, 1=Player, 2=Age, 3=Nat, 4=InSquad, 5=Apps, 6=Goals, 7=Assists,
+        // 8=Yellow, 9=2ndYellow, 10=Red, 11=SubsOn, 12=SubsOff, 13=PPG, 14=Minutes
+        let (in_squad, appearances, goals, assists, ycards, rcards, subs_on, subs_off, ppg, minutes) =
+            if direct_tds.len() >= 15 {
+                let y1 = parse_u32_cell(&direct_tds[8]);
+                let y2 = parse_u32_cell(&direct_tds[9]);
+                let red = parse_u32_cell(&direct_tds[10]);
+                (
+                    parse_u32_cell(&direct_tds[4]),
+                    parse_u32_cell(&direct_tds[5]),
+                    parse_u32_cell(&direct_tds[6]),
+                    parse_u32_cell(&direct_tds[7]),
+                    y1 + y2,
+                    red + y2,
+                    parse_u32_cell(&direct_tds[11]),
+                    parse_u32_cell(&direct_tds[12]),
+                    parse_f64_cell(&direct_tds[13]),
+                    parse_u32_cell(&direct_tds[14]),
+                )
+            } else {
+                // Fallback if standard non-plus table
+                let mins = row
+                    .select(&td_sel)
+                    .filter(|td| td.value().classes().any(|c| c == "rechts"))
+                    .map(|td| td.text().collect::<String>())
+                    .find(|t| t.contains('\''))
+                    .map(|t| parse_u32_cell(&t))
+                    .unwrap_or(0);
+                (0, 0, 0, 0, 0, 0, 0, 0, None, mins)
+            };
+
+        let kader = kader_map.get(&fold);
+        let height_cm = kader.and_then(|k| k.height_cm);
+        let foot = kader.and_then(|k| k.foot.clone());
+        let transfer_value = kader.map(|k| k.market_value_eur).unwrap_or(0);
+        let joined_year = kader.and_then(|k| k.joined_year);
+        let is_captain_icon = kader.map(|k| k.is_captain).unwrap_or(false);
+
+        rows.push(RawPlayerRow {
+            member: SquadMember {
                 player_name: name,
                 player_id_fotmob: None,
                 position: position.to_owned(),
                 extra_positions,
                 nationality,
                 age,
-                height_cm: None,
+                height_cm,
                 shirt_number,
                 rating_x100: None,
                 goals,
-                assists: 0,
-                ycards: 0,
-                rcards: 0,
-                transfer_value: 0,
+                assists,
+                ycards,
+                rcards,
+                transfer_value,
+                foot,
                 estimated_ovr: None,
+                stamina_bonus: 0,
+                mentality_bonus: 0,
+                agility_bonus: 0,
+                defence_bonus: 0,
+                physical_bonus: 0,
             },
+            in_squad,
+            appearances,
+            subs_on,
+            subs_off,
+            ppg,
             minutes,
-        ));
+            joined_year,
+            is_captain_icon,
+        });
     }
 
-    // Select Starting XI by minutes played: #1 GK by minutes + top 10 outfield players by minutes
-    let mut gks: Vec<(usize, u32)> = parsed
+    // 1. Select Starting XI by minutes played: #1 GK + top 10 outfield
+    let mut gks: Vec<(usize, u32)> = rows
         .iter()
         .enumerate()
-        .filter(|(_, (m, _))| m.position == "GK")
-        .map(|(i, (_, mins))| (i, *mins))
+        .filter(|(_, r)| r.member.position == "GK")
+        .map(|(i, r)| (i, r.minutes))
         .collect();
     gks.sort_by(|a, b| b.1.cmp(&a.1));
 
-    let mut outfield: Vec<(usize, u32)> = parsed
+    let mut outfield: Vec<(usize, u32)> = rows
         .iter()
         .enumerate()
-        .filter(|(_, (m, _))| m.position != "GK")
-        .map(|(i, (_, mins))| (i, *mins))
+        .filter(|(_, r)| r.member.position != "GK")
+        .map(|(i, r)| (i, r.minutes))
         .collect();
     outfield.sort_by(|a, b| b.1.cmp(&a.1));
 
-    let mut starter_indices = std::collections::HashSet::new();
+    let mut starter_indices = HashSet::new();
     let mut starters: Vec<String> = Vec::with_capacity(11);
     if let Some(&(idx, mins)) = gks.first() {
         if mins > 0 {
             starter_indices.insert(idx);
-            starters.push(parsed[idx].0.player_name.clone());
+            starters.push(rows[idx].member.player_name.clone());
         }
     }
     for (idx, mins) in outfield.into_iter().take(10) {
         if mins > 0 {
             starter_indices.insert(idx);
-            starters.push(parsed[idx].0.player_name.clone());
+            starters.push(rows[idx].member.player_name.clone());
         }
     }
 
-    // Assign automated PES 6 OVR to every player from Country + Division Tier + Minutes + Goals + Age
-    for (idx, (m, mins)) in parsed.iter_mut().enumerate() {
+    // 2. Team average PPG & average individual market value for relative differentiation
+    let ppg_vals: Vec<f64> = rows
+        .iter()
+        .filter(|r| r.appearances >= 3)
+        .filter_map(|r| r.ppg)
+        .collect();
+    let team_avg_ppg = if !ppg_vals.is_empty() {
+        Some(ppg_vals.iter().sum::<f64>() / ppg_vals.len() as f64)
+    } else {
+        None
+    };
+
+    let mv_vals: Vec<i64> = rows
+        .iter()
+        .map(|r| r.member.transfer_value)
+        .filter(|&v| v > 0)
+        .collect();
+    let team_avg_mv = if !mv_vals.is_empty() {
+        mv_vals.iter().sum::<i64>() / mv_vals.len() as i64
+    } else {
+        0
+    };
+
+    // 3. Detect official captain (`kapitaenicon`) or fallback to longest-tenured high-minutes starter
+    let captain_idx = rows
+        .iter()
+        .position(|r| r.is_captain_icon)
+        .or_else(|| {
+            starter_indices
+                .iter()
+                .copied()
+                .min_by_key(|&i| {
+                    let yr = rows[i].joined_year.unwrap_or(2026);
+                    let mins_inv = u32::MAX.saturating_sub(rows[i].minutes);
+                    (yr, mins_inv)
+                })
+        });
+    let captain_name = captain_idx.map(|i| rows[i].member.player_name.clone());
+
+    // Team GF/PJ & GC/PJ collective modifiers
+    let team_attack_boost = fix.gf_per_game.map(|g| g >= 1.8).unwrap_or(false);
+    let team_defence_boost = fix.ga_per_game.map(|g| g <= 0.85).unwrap_or(false);
+
+    // 4. Compute full 17-factor per-player OVR + specialized stat bonuses
+    for (idx, r) in rows.iter_mut().enumerate() {
+        let m = &mut r.member;
         let mut ovr = club_base_ovr;
-        if starter_indices.contains(&idx) {
+        let is_starter = starter_indices.contains(&idx);
+        let is_gk = m.position == "GK";
+        let is_def = m.position == "DEF";
+        let is_fwd = m.position == "FWD";
+
+        // Minutes & starter role
+        if is_starter {
             ovr += 2;
-        } else if *mins < 250 {
+        } else if r.minutes < 250 {
             ovr -= 2;
+        } else if r.in_squad >= 10 && r.appearances < 3 {
+            ovr -= 1;
         }
-        if m.goals >= 10 {
+
+        // Individual market value vs squad average (differentiates club stars)
+        if m.transfer_value > 0 && team_avg_mv > 0 {
+            let ratio = m.transfer_value as f64 / team_avg_mv as f64;
+            if ratio >= 2.2 {
+                ovr += 3;
+            } else if ratio >= 1.4 {
+                ovr += 2;
+            } else if ratio >= 1.15 {
+                ovr += 1;
+            } else if ratio <= 0.45 {
+                ovr -= 1;
+            }
+        }
+
+        // PPG vs team average (decisive players)
+        if let (Some(p_ppg), Some(avg_ppg)) = (r.ppg, team_avg_ppg) {
+            if r.appearances >= 4 {
+                let diff = p_ppg - avg_ppg;
+                if diff >= 0.35 {
+                    ovr += 1;
+                    m.mentality_bonus += 2;
+                } else if diff >= 0.15 {
+                    m.mentality_bonus += 1;
+                } else if diff <= -0.35 {
+                    ovr -= 1;
+                    m.mentality_bonus -= 1;
+                }
+            }
+        }
+
+        // Goals & Goals/90 (position-weighted!)
+        let mins90 = (f64::from(r.minutes) / 90.0).max(1.0);
+        let g90 = f64::from(m.goals) / mins90;
+        if is_def && m.goals >= 3 {
             ovr += 2;
-        } else if m.goals >= 5 {
+        } else if m.goals >= 10 || (r.minutes >= 450 && g90 >= 0.55) {
+            ovr += 2;
+        } else if m.goals >= 5 || (r.minutes >= 450 && g90 >= 0.35) {
             ovr += 1;
         }
+
+        // Assists & Assists/90
+        let a90 = f64::from(m.assists) / mins90;
+        if m.assists >= 7 || (r.minutes >= 450 && a90 >= 0.35) {
+            ovr += 2;
+        } else if m.assists >= 4 || (r.minutes >= 450 && a90 >= 0.22) {
+            ovr += 1;
+        }
+
+        // Full-90 consistency -> Stamina; Super-sub -> Agility/Acceleration
+        if r.appearances >= 5 {
+            let avg_mins = r.minutes / r.appearances;
+            if avg_mins >= 80 && r.subs_off <= r.appearances / 3 {
+                m.stamina_bonus += 2;
+            } else if avg_mins >= 65 {
+                m.stamina_bonus += 1;
+            }
+            if r.subs_on >= 4 && (m.goals + m.assists) >= 2 {
+                m.agility_bonus += 2;
+            }
+        }
+
+        // Height physical profile
+        if let Some(h) = m.height_cm {
+            if h >= 186 {
+                m.physical_bonus += 2;
+                m.agility_bonus -= 1;
+            } else if h <= 173 {
+                m.agility_bonus += 2;
+                m.physical_bonus -= 1;
+            }
+        }
+
+        // Team GF/PJ & GC/PJ collective bonuses
+        if team_attack_boost && (is_fwd || m.extra_positions.iter().any(|p| p == "CAM")) {
+            ovr += 1;
+        }
+        if team_defence_boost && (is_gk || is_def || m.extra_positions.iter().any(|p| p == "CDM")) {
+            m.defence_bonus += 2;
+        }
+
+        // Captain leadership bonus
+        if Some(idx) == captain_idx {
+            m.mentality_bonus += 2;
+        }
+
+        // Position-aware age curve (GKs/CBs peak 26..33, Wingers/FWDs peak 21..27, others 23..30)
         if m.age > 0 {
-            if (23..=30).contains(&m.age) {
+            let is_cb = m.extra_positions.iter().any(|p| p == "CB");
+            let is_winger = m.extra_positions.iter().any(|p| p == "LW" || p == "RW");
+            if is_gk || is_cb {
+                if (26..=33).contains(&m.age) {
+                    ovr += 1;
+                } else if m.age <= 20 {
+                    ovr -= 2;
+                } else if m.age >= 38 {
+                    ovr -= 1;
+                }
+            } else if is_winger || is_fwd {
+                if (21..=27).contains(&m.age) {
+                    ovr += 1;
+                } else if m.age <= 18 {
+                    ovr -= 2;
+                } else if m.age >= 34 {
+                    ovr -= 1;
+                }
+            } else if (23..=30).contains(&m.age) {
                 ovr += 1;
             } else if m.age <= 19 {
                 ovr -= 2;
@@ -437,56 +872,38 @@ fn parse_squad_stats_html(html_str: &str) -> (Vec<SquadMember>, Vec<String>) {
                 ovr -= 1;
             }
         }
-        m.estimated_ovr = Some(ovr.clamp(56, 91) as u8);
+
+        m.estimated_ovr = Some(ovr.clamp(56, 92) as u8);
     }
 
-    let members = parsed.into_iter().map(|(m, _)| m).collect();
-    (members, starters)
+    let members = rows.into_iter().map(|r| r.member).collect();
+    (members, starters, captain_name, context_label)
 }
 
-/// Extract the modal (most frequently played) formation from Transfermarkt expanded fixtures HTML
-/// (`/spielplandatum/verein/<id>/plus/1`).
-fn parse_fixtures_formation_html(html_str: &str) -> Option<String> {
-    let doc = Html::parse_document(html_str);
-    let td_sel = Selector::parse("td.zentriert").ok()?;
-    let form_re = Regex::new(r"^([345]-[1-5]-[1-5](?:-[1-3])?)\b").ok()?;
-
-    let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
-    let mut order = 0usize;
-    for td in doc.select(&td_sel) {
-        let txt = td.text().collect::<String>();
-        let trimmed = txt.trim();
-        if let Some(caps) = form_re.captures(trimmed) {
-            let f = caps.get(1)?.as_str().to_owned();
-            order += 1;
-            let entry = counts.entry(f).or_insert((0, 0));
-            entry.0 += 1;
-            entry.1 = order; // most recent occurrence wins ties
-        }
-    }
-
-    counts
-        .into_iter()
-        .max_by_key(|(_, (cnt, last_seen))| (*cnt, *last_seen))
-        .map(|(f, _)| f)
-}
-
-/// Fetch a Transfermarkt club's squad stats (with starters by minutes played) and
-/// expanded fixtures modal formation, cached for 12 hours.
+/// Fetch a Transfermarkt club's complete 17-factor profile (stats/plus/1 + kader/plus/1 +
+/// spielplandatum/plus/1) in parallel, cached for 12 hours.
 pub async fn fetch_transfermarkt_club(
     http: &HttpClient,
     club_name: &str,
     tm_ref: &TransfermarktClubRef,
     club_index: usize,
     want_formation: bool,
-) -> Option<SquadSnapshot> {
+) -> Option<TransfermarktClubResult> {
     let cpath = tm_cache_path(tm_ref.verein_id);
     if let Some(cached) = read_cached_tm(&cpath, StdDuration::from_secs(12 * 3600)) {
         return Some(cached);
     }
 
     let stats_url = format!(
-        "https://www.transfermarkt.com/{}/leistungsdaten/verein/{}",
+        "https://www.transfermarkt.com/{}/leistungsdaten/verein/{}/plus/1",
+        tm_ref.slug, tm_ref.verein_id
+    );
+    let kader_url = format!(
+        "https://www.transfermarkt.com/{}/kader/verein/{}/plus/1",
+        tm_ref.slug, tm_ref.verein_id
+    );
+    let fix_url = format!(
+        "https://www.transfermarkt.com/{}/spielplandatum/verein/{}/plus/1",
         tm_ref.slug, tm_ref.verein_id
     );
     let headers = [
@@ -497,48 +914,64 @@ pub async fn fetch_transfermarkt_club(
         ("Accept-Language", "en-US,en;q=0.9,es;q=0.8"),
     ];
 
-    let resp = http
-        .get_ok(&Request::get(&stats_url).headers(headers), &RetryPolicy::NONE)
-        .await
-        .ok()?;
-    let stats_html = resp.text();
-    let (members, last_starters) = parse_squad_stats_html(&stats_html);
+    let stats_req = Request::get(&stats_url).headers(headers);
+    let kader_req = Request::get(&kader_url).headers(headers);
+    let fix_req = Request::get(&fix_url).headers(headers);
+
+    let (stats_res, kader_res, fix_res) = tokio::join!(
+        http.get_ok(&stats_req, &RetryPolicy::NONE),
+        http.get_ok(&kader_req, &RetryPolicy::NONE),
+        async {
+            if want_formation {
+                http.get_ok(&fix_req, &RetryPolicy::NONE).await.ok()
+            } else {
+                None
+            }
+        }
+    );
+
+    let stats_html = stats_res.ok()?.text();
+    let kader_map = kader_res
+        .ok()
+        .map(|r| parse_kader_plus_html(&r.text()))
+        .unwrap_or_default();
+    let fix_summary = fix_res
+        .map(|r| parse_fixtures_summary_html(&r.text()))
+        .unwrap_or(FixturesSummary {
+            modal_formation: None,
+            gf_per_game: None,
+            ga_per_game: None,
+        });
+
+    let (members, last_starters, captain, context_label) =
+        build_full_tm_squad(&stats_html, &kader_map, &fix_summary);
     if members.is_empty() {
         return None;
     }
 
-    let mut formation = None;
-    let mut formation_source_url = String::new();
-    if want_formation {
-        let fix_url = format!(
-            "https://www.transfermarkt.com/{}/spielplandatum/verein/{}/plus/1",
-            tm_ref.slug, tm_ref.verein_id
-        );
-        if let Ok(fresp) = http
-            .get_ok(&Request::get(&fix_url).headers(headers), &RetryPolicy::NONE)
-            .await
-        {
-            let fhtml = fresp.text();
-            if let Some(f) = parse_fixtures_formation_html(&fhtml) {
-                formation = Some(f);
-                formation_source_url = fix_url;
-            }
-        }
-    }
-
-    let snap = SquadSnapshot {
-        club_name: club_name.to_owned(),
-        team_id_fotmob: -((club_index as i64) + 700_000),
-        members,
-        source_url: stats_url,
-        complete: true,
-        primary_league_id: None,
-        formation,
-        formation_source_url,
-        last_starters,
+    let formation_source_url = if fix_summary.modal_formation.is_some() {
+        fix_url
+    } else {
+        String::new()
     };
-    write_cached_tm(&cpath, &snap);
-    Some(snap)
+
+    let result = TransfermarktClubResult {
+        snapshot: SquadSnapshot {
+            club_name: club_name.to_owned(),
+            team_id_fotmob: -((club_index as i64) + 700_000),
+            members,
+            source_url: format!("{stats_url}#{context_label}"),
+            complete: true,
+            primary_league_id: None,
+            formation: fix_summary.modal_formation,
+            formation_source_url,
+            last_starters,
+        },
+        captain,
+        context_label,
+    };
+    write_cached_tm(&cpath, &result);
+    Some(result)
 }
 
 /// Fetch all clubs listed in a Transfermarkt competition/league page (e.g.
@@ -568,10 +1001,9 @@ pub async fn fetch_transfermarkt_league_clubs(
     let link_sel = Selector::parse("a[href*=\"/startseite/verein/\"]").unwrap();
     let href_re = Regex::new(r"/([^/]+)/startseite/verein/(\d+)").unwrap();
 
-    let mut seen_ids = std::collections::HashSet::new();
+    let mut seen_ids = HashSet::new();
     let mut clubs = Vec::new();
 
-    // Prefer links inside table.items, fallback to full document
     let link_els: Vec<scraper::ElementRef<'_>> = if let Some(tbl) = doc.select(&table_sel).next() {
         let v: Vec<_> = tbl.select(&link_sel).collect();
         if v.is_empty() {
@@ -637,7 +1069,7 @@ pub fn match_tm_league_to_pes6(
         })
         .collect();
 
-    let mut used_ids = std::collections::HashSet::new();
+    let mut used_ids = HashSet::new();
     let mut matched = Vec::new();
 
     for club in pes6_clubs {
@@ -645,7 +1077,6 @@ pub fn match_tm_league_to_pes6(
         let clean = fl_text::clean_club_name(&club.name);
         let core = crate::matcher::normalize_club_core(&club.name);
 
-        // 1. Exact clean or core match
         let exact = tm_prepped.iter().find(|(_, tc, tcore, r)| {
             !used_ids.contains(&r.verein_id)
                 && ((!clean.is_empty() && *tc == clean) || (!core.is_empty() && *tcore == core))
@@ -656,7 +1087,6 @@ pub fn match_tm_league_to_pes6(
             continue;
         }
 
-        // 2. Fuzzy match within the same league (>= 78.0)
         let best = tm_prepped
             .iter()
             .filter(|(_, _, _, r)| !used_ids.contains(&r.verein_id))

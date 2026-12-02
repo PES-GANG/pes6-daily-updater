@@ -964,8 +964,18 @@ pub struct StatsAdjustment {
     pub aggression_bonus: i8,
     /// Pace/stamina delta from age/development (-2..=+2).
     pub pace_delta: i8,
-    /// Mentality/teamwork bonus (0..=+2).
+    /// Mentality/teamwork bonus (-2..=+2).
     pub mentality_bonus: i8,
+    /// Dedicated stamina bonus from minutes / full-90 consistency (-2..=+3).
+    pub stamina_bonus: i8,
+    /// Agility/acceleration/dribble speed bonus from super-sub profile or compact height (-2..=+3).
+    pub agility_bonus: i8,
+    /// Defensive/GK solidity bonus from low team goals conceded (-1..=+2).
+    pub defence_bonus: i8,
+    /// Physical/aerial bonus (`Balance`, `Heading`, `Jump`) from height profile (-2..=+3).
+    pub physical_bonus: i8,
+    /// If true, sets weak foot accuracy/frequency to 7/8 (`"Both"` footed).
+    pub both_footed: bool,
 }
 
 impl StatsAdjustment {
@@ -976,6 +986,11 @@ impl StatsAdjustment {
             && self.aggression_bonus == 0
             && self.pace_delta == 0
             && self.mentality_bonus == 0
+            && self.stamina_bonus == 0
+            && self.agility_bonus == 0
+            && self.defence_bonus == 0
+            && self.physical_bonus == 0
+            && !self.both_footed
     }
 }
 
@@ -1095,9 +1110,39 @@ pub fn adjust_player_stats(data: &mut [u8], id: u16, adj: &StatsAdjustment) -> b
         bump(fields::STAMINA, pd);
     }
     if adj.mentality_bonus != 0 {
-        let m = adj.mentality_bonus.clamp(0, 2);
+        let m = adj.mentality_bonus.clamp(-2, 3);
         bump(fields::MENTALITY, m);
         bump(fields::TEAMWORK, m);
+    }
+    if adj.stamina_bonus != 0 {
+        bump(fields::STAMINA, adj.stamina_bonus.clamp(-2, 3));
+    }
+    if adj.agility_bonus != 0 && !reg_pos.is_goalkeeper() {
+        let a = adj.agility_bonus.clamp(-2, 3);
+        bump(fields::AGILITY, a);
+        bump(fields::ACCEL, a.clamp(-1, 2));
+        bump(fields::DRIB_SPE, a.clamp(-1, 2));
+    }
+    if adj.defence_bonus != 0 {
+        let d = adj.defence_bonus.clamp(-1, 2);
+        if reg_pos.is_goalkeeper() {
+            bump(fields::GK_SKILLS, d);
+            bump(fields::RESPONSE, d);
+        } else {
+            bump(fields::DEFENCE, d);
+            bump(fields::RESPONSE, d);
+        }
+    }
+    if adj.physical_bonus != 0 {
+        let ph = adj.physical_bonus.clamp(-2, 3);
+        bump(fields::BALANCE, ph);
+        bump(fields::HEADING, ph);
+        bump(fields::JUMP, ph.clamp(-1, 2));
+    }
+    if adj.both_footed {
+        set_stat(data, id, fields::WFA, 6); // 7/8
+        set_stat(data, id, fields::WFF, 6); // 7/8
+        changed = true;
     }
 
     if changed {

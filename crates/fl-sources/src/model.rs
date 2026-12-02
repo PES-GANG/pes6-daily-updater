@@ -456,9 +456,23 @@ pub struct SquadMember {
     pub rcards: u32,
     #[serde(default)]
     pub transfer_value: i64,
-    /// Optional model-estimated PES 6 overall (e.g. Transfermarkt country/division/minutes model).
+    /// Preferred foot (`"Left"`, `"Right"`, `"Both"`).
+    #[serde(default)]
+    pub foot: Option<String>,
+    /// Optional model-estimated PES 6 overall (e.g. Transfermarkt 17-factor model).
     #[serde(default)]
     pub estimated_ovr: Option<u8>,
+    /// Extra stat profile deltas derived from minutes, PPG, subs, height, and team GF/GC.
+    #[serde(default)]
+    pub stamina_bonus: i8,
+    #[serde(default)]
+    pub mentality_bonus: i8,
+    #[serde(default)]
+    pub agility_bonus: i8,
+    #[serde(default)]
+    pub defence_bonus: i8,
+    #[serde(default)]
+    pub physical_bonus: i8,
 }
 
 /// Authoritative current-squad membership for one indexed club.

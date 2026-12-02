@@ -186,9 +186,33 @@ fn compute_stats_adjustment(
     // Gentle age curve (only when FotMob data is present)
     if member.age >= 35 {
         adj.pace_delta = -1;
-        adj.mentality_bonus = 1;
+        adj.mentality_bonus += 1;
     } else if member.age >= 16 && member.age <= 21 && member.transfer_value >= 10_000_000 {
         adj.pace_delta = 1;
+    }
+
+    // Apply specialized 17-factor bonuses (minutes/PPG/subs/height/team GF-GC/both-footed)
+    if member.stamina_bonus != 0 {
+        adj.stamina_bonus = member.stamina_bonus;
+    }
+    if member.mentality_bonus != 0 {
+        adj.mentality_bonus = (adj.mentality_bonus + member.mentality_bonus).clamp(-2, 3);
+    }
+    if member.agility_bonus != 0 {
+        adj.agility_bonus = member.agility_bonus;
+    }
+    if member.defence_bonus != 0 {
+        adj.defence_bonus = member.defence_bonus;
+    }
+    if member.physical_bonus != 0 {
+        adj.physical_bonus = member.physical_bonus;
+    }
+    if member
+        .foot
+        .as_deref()
+        .is_some_and(|f| f.eq_ignore_ascii_case("both"))
+    {
+        adj.both_footed = true;
     }
 
     if adj.is_noop() {
@@ -413,7 +437,7 @@ pub async fn run_update(
         fl_sources::model::ScrapeResult::default()
     };
 
-    // Fetch explicit Transfermarkt clubs (squad stats + starters by minutes + expanded fixtures formation)
+    // Fetch explicit Transfermarkt clubs (17-factor model: stats/plus/1 + kader/plus/1 + fixtures/plus/1)
     if !tm_selected.is_empty() {
         let total_tm = tm_selected.len();
         let mut tm_hits = 0usize;
@@ -421,11 +445,14 @@ pub async fn run_update(
             emit(
                 &progress,
                 "Transfermarkt",
-                format!("Leyendo {club_name} (minutos + formación) ({}/{total_tm})...", i + 1),
+                format!(
+                    "Leyendo {club_name} (modelo 17 factores + formación) ({}/{total_tm})...",
+                    i + 1
+                ),
                 i + 1,
                 total_tm,
             );
-            if let Some(snap) = crate::transfermarkt::fetch_transfermarkt_club(
+            if let Some(tm_res) = crate::transfermarkt::fetch_transfermarkt_club(
                 &http,
                 &club_name,
                 &tm_ref,
@@ -434,15 +461,28 @@ pub async fn run_update(
             )
             .await
             {
-                club_by_fotmob.insert(snap.team_id_fotmob, (club_idx, club_name));
-                scrape.squad_snapshots.push(snap);
+                let synth_id = tm_res.snapshot.team_id_fotmob;
+                club_by_fotmob.insert(synth_id, (club_idx, club_name.clone()));
+                if let Some(cap) = tm_res.captain {
+                    scrape.captain_updates.push(fl_sources::model::CaptainUpdate {
+                        club_name: club_name.clone(),
+                        team_id_fotmob: synth_id,
+                        player_name: cap,
+                        player_id_fotmob: None,
+                        age: 0,
+                        nationality: String::new(),
+                        source: "transfermarkt".to_owned(),
+                        source_url: tm_res.snapshot.source_url.clone(),
+                    });
+                }
+                scrape.squad_snapshots.push(tm_res.snapshot);
                 tm_hits += 1;
             }
         }
         if tm_hits > 0 {
-            report
-                .sources_summary
-                .push(format!("Transfermarkt (minutos + fixtures): {tm_hits} club(es)"));
+            report.sources_summary.push(format!(
+                "Transfermarkt (modelo 17 factores): {tm_hits} club(es)"
+            ));
         }
     }
 
@@ -611,14 +651,21 @@ pub async fn run_update(
                     .filter_map(|p| Pes6Position::from_modern_label(p))
                     .collect();
 
-                // Update player bio/position/height data if requested
+                // Update player bio/position/height/foot data if requested
                 if options.player_data {
+                    let left_footed = member.foot.as_deref().and_then(|f| {
+                        match f.to_ascii_lowercase().as_str() {
+                            "left" => Some(true),
+                            "right" => Some(false),
+                            _ => None,
+                        }
+                    });
                     let bio = PlayerBioUpdate {
                         age: (member.age >= 15 && member.age <= 46).then_some(member.age as u8),
                         height_cm: member.height_cm,
                         weight_kg: None,
                         nationality_id: parse_nation_id(&member.nationality),
-                        left_footed: None,
+                        left_footed,
                         reg_pos: Pes6Position::from_modern_label(&member.position),
                         extra_positions: extra_pos.clone(),
                     };
@@ -673,13 +720,17 @@ pub async fn run_update(
                     Pes6Position::Cf => (182, 77),
                     _ => (178, 73),
                 };
+                let left_footed = member
+                    .foot
+                    .as_deref()
+                    .is_some_and(|f| f.eq_ignore_ascii_case("left"));
                 let spec = NewPlayerSpec {
                     full_name: member.player_name.clone(),
                     age,
                     height_cm: member.height_cm.unwrap_or(default_h),
                     weight_kg: default_w,
                     nationality_id: nat_id,
-                    left_footed: false,
+                    left_footed,
                     reg_pos,
                     extra_positions: extra_pos,
                     target_overall: target_ov,
@@ -692,6 +743,21 @@ pub async fn run_update(
                     }
                 };
                 if let Some(new_id) = next_free.filter(|&id| of.create_player_in_slot(id, &spec)) {
+                    let profile_adj = StatsAdjustment {
+                        stamina_bonus: member.stamina_bonus,
+                        mentality_bonus: member.mentality_bonus,
+                        agility_bonus: member.agility_bonus,
+                        defence_bonus: member.defence_bonus,
+                        physical_bonus: member.physical_bonus,
+                        both_footed: member
+                            .foot
+                            .as_deref()
+                            .is_some_and(|f| f.eq_ignore_ascii_case("both")),
+                        ..StatsAdjustment::default()
+                    };
+                    if !profile_adj.is_noop() {
+                        of.adjust_player_stats(new_id, &profile_adj);
+                    }
                     claimed_players.insert(new_id);
                     matched_real_ids.insert(new_id);
                     player_clubs.remove(&new_id);
@@ -849,7 +915,11 @@ pub async fn run_update(
         }
 
         let source_label = if snap.source_url.contains("transfermarkt.") {
-            "Transfermarkt (país/división + minutos + fixtures)".to_owned()
+            if let Some((_, ctx)) = snap.source_url.split_once('#') {
+                format!("Transfermarkt ({ctx})")
+            } else {
+                "Transfermarkt (modelo 17 factores)".to_owned()
+            }
         } else if snap.source_url.contains("fotmob.com") {
             "FotMob".to_owned()
         } else if snap.source_url.contains("api-sports.io") {
