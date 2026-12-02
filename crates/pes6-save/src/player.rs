@@ -314,16 +314,29 @@ pub fn set_shirt_name(data: &mut [u8], id: u16, name: &str) {
 }
 
 /// Shorten a full player name cleanly to PES 6's 15-character limit.
-/// Example: `"Jude Bellingham"` -> `"J. Bellingham"` (13 chars) or `"Bellingham"`.
+/// Example: `"Jude Bellingham"` -> `"J. Bellingham"`, `"Matías Vásquez E."` -> `"Matías Vásquez"`.
 pub fn format_pes6_name(full: &str) -> String {
     let trimmed = full.trim();
     if trimmed.chars().count() <= PLAYER_MAX_NAME_CHARS {
         return trimmed.to_owned();
     }
-    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut parts: Vec<&str> = trimmed.split_whitespace().collect();
+    // Strip trailing 1-letter maternal initials (e.g. "Matías Vásquez E." -> ["Matías", "Vásquez"])
+    while parts.len() >= 3
+        && parts
+            .last()
+            .is_some_and(|p| p.trim_end_matches('.').chars().count() <= 1)
+    {
+        parts.pop();
+    }
     if parts.len() >= 2 {
-        let first_initial = parts[0].chars().next().unwrap_or(' ');
+        let first = parts[0];
         let last = parts[parts.len() - 1];
+        let full_pair = format!("{first} {last}");
+        if full_pair.chars().count() <= PLAYER_MAX_NAME_CHARS {
+            return full_pair;
+        }
+        let first_initial = first.chars().next().unwrap_or(' ');
         let short = format!("{first_initial}. {last}");
         if short.chars().count() <= PLAYER_MAX_NAME_CHARS {
             return short;
@@ -339,7 +352,14 @@ pub fn format_pes6_name(full: &str) -> String {
 /// Format a player's shirt name (surname uppercase, max 15 chars).
 pub fn format_shirt_name(full: &str) -> String {
     let folded = fl_text::fold_text(full.trim()).to_ascii_uppercase();
-    let parts: Vec<&str> = folded.split_whitespace().collect();
+    let mut parts: Vec<&str> = folded.split_whitespace().collect();
+    while parts.len() >= 3
+        && parts
+            .last()
+            .is_some_and(|p| p.trim_end_matches('.').chars().count() <= 1)
+    {
+        parts.pop();
+    }
     let base = if parts.len() >= 2 {
         parts[parts.len() - 1]
     } else {
