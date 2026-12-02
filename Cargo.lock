@@ -1279,14 +1279,14 @@ checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
 name = "fl-fs"
-version = "0.8.17"
+version = "0.8.18"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "fl-sources"
-version = "0.8.17"
+version = "0.8.18"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "fl-text"
-version = "0.8.17"
+version = "0.8.18"
 dependencies = [
  "flate2",
  "serde",
@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "fl-update"
-version = "0.8.17"
+version = "0.8.18"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -2662,7 +2662,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pes6-app"
-version = "0.8.17"
+version = "0.8.18"
 dependencies = [
  "anyhow",
  "clap",
@@ -2680,7 +2680,7 @@ dependencies = [
 
 [[package]]
 name = "pes6-engine"
-version = "0.8.17"
+version = "0.8.18"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2699,7 +2699,7 @@ dependencies = [
 
 [[package]]
 name = "pes6-save"
-version = "0.8.17"
+version = "0.8.18"
 dependencies = [
  "fl-text",
  "serde",

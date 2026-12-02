@@ -179,92 +179,94 @@ impl OptionFile {
         set
     }
 
-    /// Count how many slots are available for creating new players (unnamed unused/edit slots,
-    /// plus unattached overflow slots in `4784..=4999` and `32768..32952`).
+    /// Count how many slots are available for creating new players (every unattached slot
+    /// below 4414 or in `4784..=4999` / `32768..32952`).
     pub fn available_creation_slots(&self) -> usize {
-        let mut busy = self.registered_club_players();
-        busy.extend(self.registered_national_players());
-        (PLAYER_FIRST_UNUSED..=PLAYER_TOTAL_STD)
-            .chain(PLAYER_FIRST_EDIT..PLAYER_LAST_EDIT_EXCL)
-            .filter(|id| !busy.contains(id))
-            .count()
+        self.ordered_free_slots(&HashSet::new()).len()
     }
 
-    /// Find a free/unused player slot to create a missing player.
-    /// Priority:
-    /// 1. Unnamed/unused slots in `4784..=4999` and `32768..32952`.
-    /// 2. Any unattached slot in `4784..=4999` or `32768..32952` (not in any club or national team).
-    /// 3. Any unattached club-range Free Agent (`1473..4414`, not in any club or national team).
+    /// Find a free player slot to create a missing player (first of [`Self::ordered_free_slots`]).
     pub fn find_free_player_slot(&self) -> Option<u16> {
         self.find_free_player_slot_excluding(&HashSet::new())
     }
 
     pub fn find_free_player_slot_excluding(&self, exclude: &HashSet<u16>) -> Option<u16> {
-        let mut busy = self.registered_club_players();
-        busy.extend(self.registered_national_players());
-        busy.extend(exclude.iter().copied());
+        self.ordered_free_slots(exclude).into_iter().next()
+    }
 
-        let overflow = (PLAYER_FIRST_UNUSED..=PLAYER_TOTAL_STD)
-            .chain(PLAYER_FIRST_EDIT..PLAYER_LAST_EDIT_EXCL);
+    /// Precompute all currently free/recyclable player slot IDs in priority order
+    /// (see [`Self::ordered_free_slots`]).
+    pub fn collect_free_player_slots(&self) -> std::collections::VecDeque<u16> {
+        self.ordered_free_slots(&HashSet::new()).into_iter().collect()
+    }
 
-        // Pass 1: truly unnamed/unused overflow slots
-        for id in overflow.clone() {
-            if busy.contains(&id) {
-                continue;
-            }
+    /// Free player slots in priority order. In Master League PES 6 only keeps the stats of
+    /// players with ids below 4784 (about 45 loops and tables of PES6.exe stop at 4784), so a
+    /// player created in `4784..=4999` shows stats 0/1 there. Edited-player ids
+    /// (`32768..32952`) are outside that range too. Order:
+    /// 1. Empty slots in `1473..4414` (unattached).
+    /// 2. Duplicate free agents in `1473..4414`: copies of a player already in a squad (same
+    ///    name and nationality, age within 3 years). Replacing them loses nothing.
+    /// 3. The other free agents in `1473..4414`, weakest first.
+    /// 4. Last resort (they lose their stats in Master League): unattached slots in
+    ///    `4784..=4999` and `32768..32952`, empty ones first.
+    pub fn ordered_free_slots(&self, exclude: &HashSet<u16>) -> Vec<u16> {
+        let mut registered = self.registered_club_players();
+        registered.extend(self.registered_national_players());
+
+        let key = |name: &str| fl_text::normalize_alnum(name).replace(' ', "");
+        let mut by_name: std::collections::HashMap<String, Vec<(u8, u8)>> = std::collections::HashMap::new();
+        for &id in &registered {
             if let Some(p) = Pes6Player::read(&self.data, id) {
-                if p.is_unused_slot() {
-                    return Some(id);
+                let k = key(&p.name);
+                if k.len() >= 3 {
+                    by_name.entry(k).or_default().push((p.nationality_id, p.age));
                 }
             }
         }
 
-        // Pass 2: unattached overflow/edit slots (common in heavily patched OFs like PECH26)
-        for id in overflow {
-            if !busy.contains(&id) {
-                return Some(id);
+        let mut empty = Vec::new();
+        let mut dups: Vec<(u8, u16)> = Vec::new();
+        let mut rest: Vec<(u8, u16)> = Vec::new();
+        for id in (1473..4414u16).rev() {
+            if registered.contains(&id) || exclude.contains(&id) {
+                continue;
+            }
+            let Some(p) = Pes6Player::read(&self.data, id) else { continue };
+            if p.is_unused_slot() {
+                empty.push(id);
+                continue;
+            }
+            let copy = by_name.get(&key(&p.name)).is_some_and(|v| {
+                v.iter().any(|&(nat, age)| nat == p.nationality_id && age.abs_diff(p.age) <= 3)
+            });
+            if copy {
+                dups.push((p.overall, id));
+            } else {
+                rest.push((p.overall, id));
             }
         }
+        dups.sort();
+        rest.sort();
 
-        // Pass 3: unattached Free Agent slots (avoiding classic/ML/shop ranges)
-        for id in 1473..4414u16 {
-            if !busy.contains(&id) {
-                return Some(id);
-            }
-        }
-        None
-    }
-
-    /// Precompute all currently free/recyclable player slot IDs in priority order:
-    /// 1. Unnamed/unused slots in `4784..=4999` and `32768..32952`.
-    /// 2. Unattached overflow/edit slots in `4784..=4999` and `32768..32952`.
-    /// 3. Unattached Free Agent slots in `1473..4414`.
-    pub fn collect_free_player_slots(&self) -> std::collections::VecDeque<u16> {
-        let mut busy = self.registered_club_players();
-        busy.extend(self.registered_national_players());
-
-        let mut pass1 = Vec::new();
-        let mut pass2 = Vec::new();
-        for id in (PLAYER_FIRST_UNUSED..=PLAYER_TOTAL_STD)
-            .chain(PLAYER_FIRST_EDIT..PLAYER_LAST_EDIT_EXCL)
-        {
-            if busy.contains(&id) {
+        let mut late_empty = Vec::new();
+        let mut late = Vec::new();
+        for id in (PLAYER_FIRST_UNUSED..=PLAYER_TOTAL_STD).chain(PLAYER_FIRST_EDIT..PLAYER_LAST_EDIT_EXCL) {
+            if registered.contains(&id) || exclude.contains(&id) {
                 continue;
             }
             if Pes6Player::read(&self.data, id).is_some_and(|p| p.is_unused_slot()) {
-                pass1.push(id);
+                late_empty.push(id);
             } else {
-                pass2.push(id);
+                late.push(id);
             }
         }
-        let mut out = std::collections::VecDeque::with_capacity(pass1.len() + pass2.len() + 512);
-        out.extend(pass1);
-        out.extend(pass2);
-        for id in 1473..4414u16 {
-            if !busy.contains(&id) {
-                out.push_back(id);
-            }
-        }
+
+        let mut out = empty;
+        out.extend(dups.into_iter().map(|(_, id)| id));
+        out.extend(rest.into_iter().map(|(_, id)| id));
+        out.extend(late_empty);
+        out.extend(late);
         out
     }
 
