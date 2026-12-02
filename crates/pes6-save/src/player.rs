@@ -97,16 +97,16 @@ impl Pes6Position {
         match up.as_str() {
             "GK" | "GOALKEEPER" | "KEEPER" => Some(Self::Gk),
             "SW" | "CWP" | "LIBERO" => Some(Self::Cwp),
-            "CB" | "CBT" | "DC" | "DEFENDER" | "DF" => Some(Self::Cb),
+            "CB" | "CBT" | "DC" | "DEFENDER" | "DF" | "DEF" => Some(Self::Cb),
             "LB" | "RB" | "SB" | "FB" | "DL" | "DR" => Some(Self::Sb),
             "LWB" | "RWB" | "WB" => Some(Self::Wb),
             "DM" | "DMF" | "CDM" => Some(Self::Dm),
-            "CM" | "CMF" | "MC" | "MIDFIELDER" | "MF" => Some(Self::Cm),
+            "CM" | "CMF" | "MC" | "MIDFIELDER" | "MF" | "MID" => Some(Self::Cm),
             "LM" | "RM" | "LMF" | "RMF" | "SM" => Some(Self::Sm),
             "AM" | "AMF" | "CAM" => Some(Self::Am),
             "LW" | "RW" | "LWF" | "RWF" | "WG" | "WINGER" => Some(Self::Wg),
             "SS" | "CF2" => Some(Self::Ss),
-            "CF" | "ST" | "F" | "FW" | "FORWARD" | "STRIKER" => Some(Self::Cf),
+            "CF" | "ST" | "F" | "FW" | "FWD" | "FORWARD" | "STRIKER" => Some(Self::Cf),
             _ => None,
         }
     }

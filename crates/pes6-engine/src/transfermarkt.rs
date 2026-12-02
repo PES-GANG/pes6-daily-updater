@@ -77,7 +77,7 @@ pub fn save_transfermarkt_clubs(map: &HashMap<String, TransfermarktClubRef>) {
 fn tm_cache_path(verein_id: i64) -> PathBuf {
     cache_dir()
         .join("transfermarkt")
-        .join(format!("tm_v2_{verein_id}.json"))
+        .join(format!("tm_v3_{verein_id}.json"))
 }
 
 fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<TransfermarktClubResult> {
@@ -564,7 +564,8 @@ fn build_full_tm_squad(
             .nth(1)
             .map(|tr| tr.text().collect::<String>().trim().to_owned())
             .unwrap_or_default();
-        let (position, detailed) = map_tm_position(&pos_raw);
+        let (coarse_pos, detailed) = map_tm_position(&pos_raw);
+        let position = detailed.unwrap_or(coarse_pos);
         let extra_positions = detailed.map(|d| vec![d.to_owned()]).unwrap_or_default();
 
         let nationality = row
@@ -746,8 +747,8 @@ fn build_full_tm_squad(
         let mut ovr = club_base_ovr;
         let is_starter = starter_indices.contains(&idx);
         let is_gk = m.position == "GK";
-        let is_def = m.position == "DEF";
-        let is_fwd = m.position == "FWD";
+        let is_def = matches!(m.position.as_str(), "CB" | "LB" | "RB" | "DEF");
+        let is_fwd = matches!(m.position.as_str(), "ST" | "CF" | "SS" | "LW" | "RW" | "FWD");
 
         // Minutes & starter role
         if is_starter {

@@ -660,13 +660,25 @@ pub async fn run_update(
                             _ => None,
                         }
                     });
+                    let resolved_pos = if matches!(
+                        member.position.to_ascii_uppercase().as_str(),
+                        "DEF" | "MID" | "FWD"
+                    ) {
+                        member
+                            .extra_positions
+                            .first()
+                            .and_then(|p| Pes6Position::from_modern_label(p))
+                            .or_else(|| Pes6Position::from_modern_label(&member.position))
+                    } else {
+                        Pes6Position::from_modern_label(&member.position)
+                    };
                     let bio = PlayerBioUpdate {
                         age: (member.age >= 15 && member.age <= 46).then_some(member.age as u8),
                         height_cm: member.height_cm,
                         weight_kg: None,
                         nationality_id: parse_nation_id(&member.nationality),
                         left_footed,
-                        reg_pos: Pes6Position::from_modern_label(&member.position),
+                        reg_pos: resolved_pos,
                         extra_positions: extra_pos.clone(),
                     };
                     if of.update_player_bio(pid, &bio) {
@@ -699,8 +711,19 @@ pub async fn run_update(
                 }
             } else if options.create_missing_players {
                 // Create missing player in a free PES 6 slot
-                let reg_pos =
-                    Pes6Position::from_modern_label(&member.position).unwrap_or(Pes6Position::Cm);
+                let reg_pos = if matches!(
+                    member.position.to_ascii_uppercase().as_str(),
+                    "DEF" | "MID" | "FWD"
+                ) {
+                    member
+                        .extra_positions
+                        .first()
+                        .and_then(|p| Pes6Position::from_modern_label(p))
+                        .or_else(|| Pes6Position::from_modern_label(&member.position))
+                } else {
+                    Pes6Position::from_modern_label(&member.position)
+                }
+                .unwrap_or(Pes6Position::Cm);
                 let extra_pos: Vec<Pes6Position> = member
                     .extra_positions
                     .iter()
