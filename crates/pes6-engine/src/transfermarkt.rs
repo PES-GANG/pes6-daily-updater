@@ -77,7 +77,7 @@ pub fn save_transfermarkt_clubs(map: &HashMap<String, TransfermarktClubRef>) {
 fn tm_cache_path(verein_id: i64) -> PathBuf {
     cache_dir()
         .join("transfermarkt")
-        .join(format!("tm_v5_{verein_id}.json"))
+        .join(format!("tm_v6_{verein_id}.json"))
 }
 
 fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<TransfermarktClubResult> {
@@ -504,15 +504,17 @@ fn parse_fixtures_summary_html(html_str: &str) -> FixturesSummary {
                 }
             }
 
-            if let (Some(v), Some((s1, s2))) = (venue, score) {
-                if v == "H" {
-                    gf += s1;
-                    ga += s2;
-                } else {
-                    gf += s2;
-                    ga += s1;
+            if let Some((s1, s2)) = score {
+                if let Some(v) = venue {
+                    if v == "H" {
+                        gf += s1;
+                        ga += s2;
+                    } else {
+                        gf += s2;
+                        ga += s1;
+                    }
+                    played += 1;
                 }
-                played += 1;
                 if let Some(ref f) = row_form {
                     all_forms.push(f.clone());
                 }
@@ -1316,15 +1318,15 @@ mod tests {
     fn parse_fixtures_uses_last_5_played_matches_and_collects_urls() {
         let html = r#"
         <div class="responsive-table"><table><tbody>
-            <tr><td>H</td><td class="zentriert">3-4-2-1</td><td><a href="/spielbericht/index/spielbericht/101">1:0</a></td></tr>
-            <tr><td>A</td><td class="zentriert">3-4-2-1</td><td><a href="/spielbericht/index/spielbericht/102">0:2</a></td></tr>
-            <tr><td>H</td><td class="zentriert">3-4-2-1</td><td><a href="/spielbericht/index/spielbericht/103">1:1</a></td></tr>
-            <tr><td>A</td><td class="zentriert">4-2-3-1</td><td><a href="/spielbericht/index/spielbericht/104">1:2</a></td></tr>
-            <tr><td>H</td><td class="zentriert">4-2-3-1</td><td><a href="/spielbericht/index/spielbericht/105">2:0</a></td></tr>
-            <tr><td>A</td><td class="zentriert">4-2-3-1</td><td><a href="/spielbericht/index/spielbericht/106">0:1</a></td></tr>
-            <tr><td>H</td><td class="zentriert">4-3-3</td><td><a href="/spielbericht/index/spielbericht/107">3:1</a></td></tr>
-            <tr><td>A</td><td class="zentriert">4-4-2</td><td><a href="/spielbericht/index/spielbericht/108">1:1</a></td></tr>
-            <tr><td>H</td><td class="zentriert">3-5-2</td><td><a href="/spielbericht/index/spielbericht/109">-:-</a></td></tr>
+            <tr><td>1</td><td class="zentriert">3-4-2-1</td><td><a href="/spielbericht/index/spielbericht/101">1:0</a></td></tr>
+            <tr><td>2</td><td class="zentriert">3-4-2-1</td><td><a href="/spielbericht/index/spielbericht/102">0:2</a></td></tr>
+            <tr><td>3</td><td class="zentriert">3-4-2-1</td><td><a href="/spielbericht/index/spielbericht/103">1:1</a></td></tr>
+            <tr><td>4</td><td class="zentriert">4-2-3-1</td><td><a href="/spielbericht/index/spielbericht/104">1:2</a></td></tr>
+            <tr><td>5</td><td class="zentriert">4-2-3-1</td><td><a href="/spielbericht/index/spielbericht/105">2:0</a></td></tr>
+            <tr><td>6</td><td class="zentriert">4-2-3-1</td><td><a href="/spielbericht/index/spielbericht/106">0:1</a></td></tr>
+            <tr><td>7</td><td class="zentriert">4-3-3</td><td><a href="/spielbericht/index/spielbericht/107">3:1</a></td></tr>
+            <tr><td>8</td><td class="zentriert">4-4-2</td><td><a href="/spielbericht/index/spielbericht/108">1:1</a></td></tr>
+            <tr><td>9</td><td class="zentriert">3-5-2</td><td><a href="/spielbericht/index/spielbericht/109">-:-</a></td></tr>
         </tbody></table></div>"#;
         let summary = parse_fixtures_summary_html(html);
         // Last 5 played matches are 104..108 -> three 4-2-3-1 vs one 4-3-3 and one 4-4-2
