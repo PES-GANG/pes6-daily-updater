@@ -127,7 +127,7 @@ impl Pes6Position {
 }
 
 /// Bitfield descriptor matching Compulsion's `Stats.java` (`offset` from `addr + 48`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatField {
     pub offset: usize,
     pub shift: u8,
@@ -1036,7 +1036,7 @@ pub fn adjust_player_stats(data: &mut [u8], id: u16, adj: &StatsAdjustment) -> b
         }
     };
 
-    let core = adj.core_delta.clamp(-5, 5);
+    let core = adj.core_delta.clamp(-20, 20);
     if core != 0 {
         let core_fields: &[StatField] = match reg_pos {
             Pes6Position::Gk => &[
@@ -1105,6 +1105,52 @@ pub fn adjust_player_stats(data: &mut [u8], id: u16, adj: &StatsAdjustment) -> b
         };
         for &f in core_fields {
             bump(f, core);
+        }
+        // When a club changed division / was recalibrated (|core| >= 6), scale secondary stats too
+        // so the full PES 6 OVR reaches the new division level in a single pass.
+        if core.abs() >= 6 {
+            let sec = ((i32::from(core) * 2) / 3).clamp(-16, 16) as i8;
+            let all_fields: &[StatField] = if reg_pos.is_goalkeeper() {
+                &[
+                    fields::BALANCE,
+                    fields::STAMINA,
+                    fields::AGILITY,
+                    fields::L_PASS_ACC,
+                    fields::L_PASS_SPE,
+                    fields::SHOT_POW,
+                    fields::TEAMWORK,
+                ]
+            } else {
+                &[
+                    fields::ATTACK,
+                    fields::DEFENCE,
+                    fields::BALANCE,
+                    fields::STAMINA,
+                    fields::SPEED,
+                    fields::ACCEL,
+                    fields::RESPONSE,
+                    fields::AGILITY,
+                    fields::DRIB_ACC,
+                    fields::DRIB_SPE,
+                    fields::S_PASS_ACC,
+                    fields::S_PASS_SPE,
+                    fields::L_PASS_ACC,
+                    fields::L_PASS_SPE,
+                    fields::SHOT_ACC,
+                    fields::SHOT_POW,
+                    fields::SHOT_TEC,
+                    fields::HEADING,
+                    fields::JUMP,
+                    fields::TECHNIQUE,
+                    fields::MENTALITY,
+                    fields::TEAMWORK,
+                ]
+            };
+            for &f in all_fields {
+                if !core_fields.contains(&f) {
+                    bump(f, sec);
+                }
+            }
         }
     }
 

@@ -498,7 +498,7 @@ fn build_full_tm_squad(
     stats_html: &str,
     kader_map: &HashMap<String, KaderExtra>,
     fix: &FixturesSummary,
-) -> (Vec<SquadMember>, Vec<String>, Option<String>, String) {
+) -> (Vec<SquadMember>, Vec<String>, Option<String>, String, u8) {
     let (country, tier, table_pos, total_mv_eur) = parse_tm_club_context(stats_html);
     let club_base_ovr = compute_club_base_ovr(&country, tier, table_pos, total_mv_eur);
 
@@ -514,25 +514,25 @@ fn build_full_tm_squad(
 
     let doc = Html::parse_document(stats_html);
     let Ok(row_sel) = Selector::parse("table.items > tbody > tr") else {
-        return (Vec::new(), Vec::new(), None, context_label);
+        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
     };
     let Ok(num_sel) = Selector::parse("div.rn_nummer") else {
-        return (Vec::new(), Vec::new(), None, context_label);
+        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
     };
     let Ok(name_desktop_sel) = Selector::parse("td.hauptlink span.hide-for-small a") else {
-        return (Vec::new(), Vec::new(), None, context_label);
+        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
     };
     let Ok(name_fallback_sel) = Selector::parse("td.hauptlink a") else {
-        return (Vec::new(), Vec::new(), None, context_label);
+        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
     };
     let Ok(inline_tr_sel) = Selector::parse("table.inline-table tr") else {
-        return (Vec::new(), Vec::new(), None, context_label);
+        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
     };
     let Ok(flag_sel) = Selector::parse("img.flaggenrahmen") else {
-        return (Vec::new(), Vec::new(), None, context_label);
+        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
     };
     let Ok(td_sel) = Selector::parse("td") else {
-        return (Vec::new(), Vec::new(), None, context_label);
+        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
     };
 
     let mut rows: Vec<RawPlayerRow> = Vec::new();
@@ -878,7 +878,7 @@ fn build_full_tm_squad(
     }
 
     let members = rows.into_iter().map(|r| r.member).collect();
-    (members, starters, captain_name, context_label)
+    (members, starters, captain_name, context_label, club_base_ovr as u8)
 }
 
 /// Fetch a Transfermarkt club's complete 17-factor profile (stats/plus/1 + kader/plus/1 +
@@ -944,7 +944,7 @@ pub async fn fetch_transfermarkt_club(
             ga_per_game: None,
         });
 
-    let (members, last_starters, captain, context_label) =
+    let (members, last_starters, captain, context_label, club_tier_ovr) =
         build_full_tm_squad(&stats_html, &kader_map, &fix_summary);
     if members.is_empty() {
         return None;
@@ -967,6 +967,7 @@ pub async fn fetch_transfermarkt_club(
             formation: fix_summary.modal_formation,
             formation_source_url,
             last_starters,
+            club_tier_ovr: Some(club_tier_ovr),
         },
         captain,
         context_label,

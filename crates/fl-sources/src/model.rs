@@ -489,6 +489,10 @@ pub struct SquadSnapshot {
     /// Player names from FotMob's latest real Starting XI (`overview.lastLineupStats.starters`).
     #[serde(default)]
     pub last_starters: Vec<String>,
+    /// Optional club baseline PES 6 OVR derived from the club's current country/division/value
+    /// (preferred over the old Option File slot average).
+    #[serde(default)]
+    pub club_tier_ovr: Option<u8>,
 }
 
 /// Current captain marker extracted from a club's live team payload.

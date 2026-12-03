@@ -278,6 +278,8 @@ async fn tactics_match_expected() {
             primary_league_id: s["primary_league_id"].as_i64(),
             formation: None,
             formation_source_url: String::new(),
+            last_starters: Vec::new(),
+            club_tier_ovr: None,
         })
         .collect();
     let dir = tempfile::tempdir().unwrap();

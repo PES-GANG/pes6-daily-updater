@@ -460,6 +460,7 @@ pub(crate) fn extract_squad_snapshot(data: &Value, team_id: i64, team_name: &str
         primary_league_id,
         formation,
         last_starters,
+        club_tier_ovr: None,
     }
 }
 

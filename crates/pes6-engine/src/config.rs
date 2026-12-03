@@ -11,6 +11,9 @@ pub struct UpdateOptions {
     pub transfers: bool,
     pub player_data: bool,
     pub update_stats: bool,
+    /// Force full stat recalibration to the club's current division/country tier (bypasses ±2 cap).
+    #[serde(default)]
+    pub recalc_stats_by_division: bool,
     pub create_missing_players: bool,
     pub shirt_numbers: bool,
     pub captains: bool,
@@ -37,6 +40,7 @@ impl Default for UpdateOptions {
             transfers: true,
             player_data: true,
             update_stats: true,
+            recalc_stats_by_division: false,
             create_missing_players: true,
             shirt_numbers: true,
             captains: true,

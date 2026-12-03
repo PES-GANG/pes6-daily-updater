@@ -1037,12 +1037,22 @@ impl eframe::App for Pes6App {
                     ui.separator();
                     ui.add_space(4.0);
 
-                    if ui
-                        .checkbox(&mut self.full_update, "Actualización completa (recomendado)")
-                        .changed()
-                    {
-                        self.options.set_full(self.full_update);
-                    }
+                    ui.horizontal(|ui| {
+                        if ui
+                            .checkbox(&mut self.full_update, "Actualización completa (recomendado)")
+                            .changed()
+                        {
+                            self.options.set_full(self.full_update);
+                        }
+                        ui.add_space(12.0);
+                        ui.checkbox(
+                            &mut self.options.recalc_stats_by_division,
+                            "Recalcular stats por división",
+                        )
+                        .on_hover_text(
+                            "Ajusta directo al nivel real de la división/país actual sin el tope ±2 por pasada (ideal si un club descendió o fue reemplazado).",
+                        );
+                    });
 
                     if !self.full_update {
                         ui.indent("opts_indent", |ui| {

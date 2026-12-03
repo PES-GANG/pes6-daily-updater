@@ -122,44 +122,100 @@ fn estimate_target_overall(member: &SquadMember, club_tier: u8, age: u8) -> u8 {
     }
 }
 
-/// Compute a safe, position-aware PES 6 stat adjustment for an existing player from FotMob data.
-/// Returns `None` when no FotMob performance/value data is available (preserving patch stats untouched).
+/// Resolve a club's real baseline PES 6 OVR tier from live data first (Transfermarkt
+/// country/division/table/MV or FotMob squad median market value), falling back to the
+/// existing Option File slot average only when no live tier data is available.
+fn resolve_club_tier(snap: &fl_sources::model::SquadSnapshot, of_fallback: u8) -> u8 {
+    // 1. Explicit division/country tier from Transfermarkt
+    if let Some(ovr) = snap.club_tier_ovr {
+        return ovr.clamp(56, 88);
+    }
+    // 2. Median individual market value of the FotMob squad (tracks promotions/relegations cleanly)
+    let mut mvs: Vec<i64> = snap
+        .members
+        .iter()
+        .map(|m| m.transfer_value)
+        .filter(|&v| v > 0)
+        .collect();
+    if mvs.len() >= 3 {
+        mvs.sort_unstable();
+        let med = mvs[mvs.len() / 2];
+        let tier = if med >= 30_000_000 {
+            83
+        } else if med >= 15_000_000 {
+            80
+        } else if med >= 5_000_000 {
+            77
+        } else if med >= 1_500_000 {
+            74
+        } else if med >= 500_000 {
+            71
+        } else if med >= 150_000 {
+            68
+        } else if med >= 50_000 {
+            65
+        } else {
+            62
+        };
+        return tier;
+    }
+    // 3. Fallback: existing Option File slot average
+    of_fallback
+}
+
+/// Compute a safe, position-aware PES 6 stat adjustment for an existing player from FotMob/Transfermarkt data.
+/// When `recalc_by_division` is enabled OR `|target - current| >= 8` (club relegated/replaced),
+/// releases the ±2 cap so players reach their new division level in a single pass.
 fn compute_stats_adjustment(
     member: &SquadMember,
     current_overall: u8,
     club_tier: u8,
+    recalc_by_division: bool,
 ) -> Option<(StatsAdjustment, String)> {
     let has_rating = member.rating_x100.is_some();
     let has_value = member.transfer_value > 0;
     let has_model = member.estimated_ovr.is_some();
     let has_perf = member.goals > 0 || member.assists > 0;
-    if !has_rating && !has_value && !has_model && !has_perf {
+    if !has_rating && !has_value && !has_model && !has_perf && !recalc_by_division {
         return None;
     }
 
     let mut adj = StatsAdjustment::default();
     let mut reason_parts: Vec<String> = Vec::new();
 
-    if let Some(r100) = member.rating_x100 {
+    let age = if member.age >= 16 && member.age <= 44 {
+        member.age as u8
+    } else {
+        24
+    };
+    let target_ovr = member
+        .estimated_ovr
+        .unwrap_or_else(|| estimate_target_overall(member, club_tier, age));
+    let div_diff = i32::from(target_ovr) - i32::from(current_overall);
+
+    if recalc_by_division || div_diff.abs() >= 8 {
+        if div_diff.abs() >= 2 {
+            let delta = div_diff.clamp(-18, 18) as i8;
+            adj.core_delta = delta;
+            reason_parts.push(format!("div_recalc=OVR {target_ovr} ({delta:+})"));
+        }
+    } else if let Some(r100) = member.rating_x100 {
         let r = f64::from(r100) / 100.0;
         let delta = ((r - 6.85) * 4.5).round().clamp(-4.0, 5.0) as i8;
         adj.core_delta = delta;
         reason_parts.push(format!("rating={r:.2} ({delta:+})"));
     } else if has_value {
-        let target = estimate_target_overall(member, club_tier, member.age as u8);
-        let diff = i32::from(target) - i32::from(current_overall);
-        if diff.abs() >= 3 {
-            let delta = (diff / 3).clamp(-2, 3) as i8;
+        if div_diff.abs() >= 3 {
+            let delta = (div_diff / 3).clamp(-2, 3) as i8;
             adj.core_delta = delta;
             let mv_m = member.transfer_value as f64 / 1_000_000.0;
             reason_parts.push(format!("val=€{mv_m:.1}M ({delta:+})"));
         }
-    } else if let Some(target_ovr) = member.estimated_ovr {
-        let diff = i32::from(target_ovr) - i32::from(current_overall);
-        if diff.abs() >= 4 {
-            let delta = (diff / 3).clamp(-2, 2) as i8;
+    } else if let Some(tm_ovr) = member.estimated_ovr {
+        if div_diff.abs() >= 4 {
+            let delta = (div_diff / 3).clamp(-2, 2) as i8;
             adj.core_delta = delta;
-            reason_parts.push(format!("tm_model=OVR {target_ovr} ({delta:+})"));
+            reason_parts.push(format!("tm_model=OVR {tm_ovr} ({delta:+})"));
         }
     }
 
@@ -693,13 +749,17 @@ pub async fn run_update(
                     }
                 }
 
-                // Adjust existing player's 26 PES 6 stats from FotMob rating / value / goals / assists
+                // Adjust existing player's 26 PES 6 stats from FotMob/Transfermarkt
                 if options.update_stats {
-                    let club_tier = club_average_overall.get(&club_idx).copied().unwrap_or(72);
+                    let of_fallback = club_average_overall.get(&club_idx).copied().unwrap_or(72);
+                    let club_tier = resolve_club_tier(snap, of_fallback);
                     let cur_ov = of.player(pid).map(|p| p.overall).unwrap_or(club_tier);
-                    if let Some((adj, reason)) =
-                        compute_stats_adjustment(member, cur_ov, club_tier)
-                    {
+                    if let Some((adj, reason)) = compute_stats_adjustment(
+                        member,
+                        cur_ov,
+                        club_tier,
+                        options.recalc_stats_by_division,
+                    ) {
                         if of.adjust_player_stats(pid, &adj) {
                             let new_ov = of.player(pid).map(|p| p.overall).unwrap_or(cur_ov);
                             report.stats_updated.push(format!(
@@ -735,7 +795,8 @@ pub async fn run_update(
                 } else {
                     22
                 };
-                let club_tier = club_average_overall.get(&club_idx).copied().unwrap_or(72);
+                let of_fallback = club_average_overall.get(&club_idx).copied().unwrap_or(72);
+                let club_tier = resolve_club_tier(snap, of_fallback);
                 let target_ov = estimate_target_overall(member, club_tier, age);
                 let (default_h, default_w) = match reg_pos {
                     Pes6Position::Gk => (189, 82),
