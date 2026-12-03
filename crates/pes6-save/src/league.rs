@@ -50,11 +50,11 @@ fn league_title(data: &[u8], slot: Option<usize>, fallback: &str) -> String {
 /// Group all non-empty clubs in the Option File into PES 6's 7 league blocks.
 pub fn read_club_leagues(data: &[u8]) -> Vec<Pes6LeagueGroup> {
     let ranges: [(std::ops::Range<usize>, Option<usize>, &str); 7] = [
-        (0..20, Some(1), "Liga 1 (Inglaterra)"),
-        (20..40, Some(2), "Liga 2 (Francia / España)"),
-        (40..60, Some(4), "Liga 3 (Italia)"),
-        (60..80, Some(5), "Liga 4 (Holanda / Europa)"),
-        (80..100, Some(6), "Liga 5 (España / Brasil)"),
+        (0..20, Some(1), "League 1 (England)"),
+        (20..40, Some(2), "League 2 (France / Spain)"),
+        (40..60, Some(4), "League 3 (Italy)"),
+        (60..80, Some(5), "League 4 (Netherlands / Europe)"),
+        (80..100, Some(6), "League 5 (Spain / Brazil)"),
         (100..120, None, "Otras Ligas A"),
         (120..140, None, "Otras Ligas B"),
     ];

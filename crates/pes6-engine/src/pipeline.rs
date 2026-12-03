@@ -48,8 +48,8 @@ pub fn preview_fotmob_matches(clubs: &[pes6_save::Pes6Club]) -> HashMap<usize, F
             let needs_review = m.needs_review();
             let reason = match m.match_kind {
                 ClubMatchKind::Exact => "coincidencia exacta".to_owned(),
-                ClubMatchKind::Normalized => "normalización de nombre / alias".to_owned(),
-                ClubMatchKind::Fuzzy => format!("búsqueda aproximada ({:.0}%)", m.score),
+                ClubMatchKind::Normalized => "name / alias normalization".to_owned(),
+                ClubMatchKind::Fuzzy => format!("fuzzy match ({:.0}%)", m.score),
             };
             (
                 m.pes6_club.index,
@@ -502,7 +502,7 @@ pub async fn run_update(
                 &progress,
                 "Transfermarkt",
                 format!(
-                    "Leyendo {club_name} (modelo 17 factores + formación) ({}/{total_tm})...",
+                    "Fetching {club_name} (17-factor model + 5-match tactics) ({}/{total_tm})...",
                     i + 1
                 ),
                 i + 1,
@@ -548,7 +548,7 @@ pub async fn run_update(
             emit(
                 &progress,
                 "ESPN (#3)",
-                "Cargando catálogo ESPN (chi.1, Sudamérica y Europa)...",
+                "Loading ESPN catalog (chi.1, South America & Europe)...",
                 0,
                 1,
             );
@@ -600,7 +600,7 @@ pub async fn run_update(
 
     if scrape.squad_snapshots.is_empty() {
         report.warnings.push(
-            "Ningún club seleccionado obtuvo datos desde FotMob, API-Football o ESPN.".to_owned(),
+            "No selected club returned data from FotMob, API-Football, or ESPN.".to_owned(),
         );
         return Ok(report);
     }

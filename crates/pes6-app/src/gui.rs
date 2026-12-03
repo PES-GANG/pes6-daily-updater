@@ -239,14 +239,14 @@ impl Pes6App {
 
         let progress = Arc::new(Mutex::new(ProgressEvent {
             stage: if single_club.is_some() && preview {
-                "Cargando vista previa".to_owned()
+                "Loading preview".to_owned()
             } else {
                 "Iniciando".to_owned()
             },
             detail: if single_club.is_some() && preview {
-                "Descargando datos en vivo y armando plantilla PES 6...".to_owned()
+                "Fetching live data and building PES 6 squad...".to_owned()
             } else {
-                "Preparando actualización...".to_owned()
+                "Preparing update...".to_owned()
             },
             current: 0,
             total: 1,
@@ -446,7 +446,7 @@ impl Pes6App {
                 link.clone().on_hover_ui(|ui| {
                     draw_club_comparison_tooltip(
                         ui,
-                        "★ Transfermarkt (país/división + minutos)",
+                        "★ Transfermarkt (country/division + minutes)",
                         egui::Color32::from_rgb(195, 145, 255),
                         club,
                         pes6_tex,
@@ -576,7 +576,7 @@ impl Pes6App {
                         .strong()
                         .color(egui::Color32::from_rgb(235, 110, 110)),
                 )
-                .on_hover_text("Desvincular conexión de FotMob (si el club está mal asignado)")
+                .on_hover_text("Unlink FotMob mapping (if club is mismatched)")
                 .clicked()
             {
                 self.unlinked_clubs.insert(id);
@@ -620,7 +620,7 @@ impl Pes6App {
                         .small()
                         .color(egui::Color32::from_rgb(175, 215, 255)),
                 )
-                .on_hover_text("Ver cómo va a quedar este equipo en PES 6 (sin guardar)")
+                .on_hover_text("Preview how this team will look in PES 6 (dry run)")
                 .clicked()
             {
                 preview_requested = Some(id);
@@ -631,7 +631,7 @@ impl Pes6App {
                         .small()
                         .color(egui::Color32::from_rgb(195, 145, 255)),
                 )
-                .on_hover_text(format!("Buscar \"{}\" en Transfermarkt", club.name))
+                .on_hover_text(format!("Search \"{}\" on Transfermarkt", club.name))
                 .clicked()
             {
                 let q = club.name.trim().replace(' ', "+");
@@ -989,9 +989,9 @@ impl eframe::App for Pes6App {
                         if edit.lost_focus() {
                             self.refresh_summary();
                         }
-                        if ui.button("Examinar...").clicked() {
+                        if ui.button("Browse...").clicked() {
                             if let Some(path) = rfd::FileDialog::new()
-                                .set_title("Seleccionar PES 6 Option File")
+                                .set_title("Select PES 6 Option File")
                                 .pick_file()
                             {
                                 self.save_input = path.display().to_string();
@@ -1007,7 +1007,7 @@ impl eframe::App for Pes6App {
                             let unmatched_n = sum.clubs.saturating_sub(matched_n);
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "✓ Option File válido — {} clubes ({} en FotMob, {} sin FotMob), {} jugadores, {} slots libres",
+                                    "✓ Valid Option File — {} clubs ({} on FotMob, {} unmatched), {} players, {} free slots",
                                     sum.clubs,
                                     matched_n,
                                     unmatched_n,
@@ -1026,7 +1026,7 @@ impl eframe::App for Pes6App {
                         None => {
                             ui.label(
                                 egui::RichText::new(
-                                    "No se detectó un Option File automáticamente. Usa 'Examinar...' para elegirlo.",
+                                    "No Option File auto-detected. Use 'Browse...' to select it.",
                                 )
                                 .weak(),
                             );
@@ -1039,7 +1039,7 @@ impl eframe::App for Pes6App {
 
                     ui.horizontal(|ui| {
                         if ui
-                            .checkbox(&mut self.full_update, "Actualización completa (recomendado)")
+                            .checkbox(&mut self.full_update, "Full update (recommended)")
                             .changed()
                         {
                             self.options.set_full(self.full_update);
@@ -1047,10 +1047,10 @@ impl eframe::App for Pes6App {
                         ui.add_space(12.0);
                         ui.checkbox(
                             &mut self.options.recalc_stats_by_division,
-                            "Recalcular stats por división",
+                            "Recalculate stats by division",
                         )
                         .on_hover_text(
-                            "Ajusta directo al nivel real de la división/país actual sin el tope ±2 por pasada (ideal si un club descendió o fue reemplazado).",
+                            "Adjusts directly to the real level of the current division/country without the ±2 per-pass cap (ideal if a club was relegated or replaced).",
                         );
                     });
 
@@ -1058,11 +1058,11 @@ impl eframe::App for Pes6App {
                         ui.indent("opts_indent", |ui| {
                             ui.checkbox(
                                 &mut self.options.transfers,
-                                "Traspasos y altas/bajas de plantillas",
+                                "Transfers & squad ins/outs",
                             );
                             ui.checkbox(
                                 &mut self.options.player_data,
-                                "Actualizar datos de jugadores (edad, altura, nacionalidad, posiciones)",
+                                "Update player bio (age, height, nationality, positions)",
                             );
                             ui.checkbox(
                                 &mut self.options.update_stats,
@@ -1074,7 +1074,7 @@ impl eframe::App for Pes6App {
                             );
                             ui.checkbox(&mut self.options.shirt_numbers, "Dorsales reales");
                             ui.checkbox(&mut self.options.captains, "Capitanes");
-                            ui.checkbox(&mut self.options.formations, "Formaciones reales");
+                            ui.checkbox(&mut self.options.formations, "Real formations");
                             ui.checkbox(
                                 &mut self.options.lineups,
                                 "Optimizar once titular y suplentes",
@@ -1089,13 +1089,13 @@ impl eframe::App for Pes6App {
                         .default_open(false)
                         .show(ui, |ui| {
                             ui.label(
-                                egui::RichText::new("1. FotMob (Principal — plantillas, stats, formación modal 3-5 partidos, capitán)")
+                                egui::RichText::new("1. FotMob (Primary — squads, stats, 5-match modal formation, captain)")
                                     .small()
                                     .color(egui::Color32::from_rgb(100, 210, 120)),
                             );
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    egui::RichText::new("2. API-Football Key (respaldo oficial, caché 24h):")
+                                    egui::RichText::new("2. API-Football Key (official fallback, 24h cache):")
                                         .small(),
                                 );
                                 let resp = ui.add(
@@ -1111,7 +1111,7 @@ impl eframe::App for Pes6App {
                             if ui
                                 .checkbox(
                                     &mut self.settings.enable_espn,
-                                    "3. ESPN (respaldo sin clave — chi.1, Sudamérica y Europa, caché 12h)",
+                                    "3. ESPN (keyless fallback — chi.1, South America & Europe, 12h cache)",
                                 )
                                 .changed()
                             {
@@ -1122,7 +1122,7 @@ impl eframe::App for Pes6App {
                     // Club selector (By League or Exact Editor Order [000..139])
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Equipos a actualizar:").strong());
+                        ui.label(egui::RichText::new("Teams to update:").strong());
                         ui.radio_value(
                             &mut self.all_clubs,
                             false,
@@ -1130,7 +1130,7 @@ impl eframe::App for Pes6App {
                         );
                         ui.radio_value(&mut self.all_clubs, true, "Todos los equipos")
                             .on_hover_text(
-                                "Precaución: los equipos pueden quedar mal acomodados, se recomienda revisar manualmente.",
+                                "Warning: teams may be misaligned; manual review recommended.",
                             );
                     });
 
@@ -1138,7 +1138,7 @@ impl eframe::App for Pes6App {
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new(
-                                "⚠ Precaución: los equipos pueden quedar mal acomodados, se recomienda revisar manualmente.",
+                                "⚠ Warning: teams may be misaligned; manual review recommended.",
                             )
                             .color(egui::Color32::from_rgb(245, 190, 75))
                             .strong(),
@@ -1168,7 +1168,7 @@ impl eframe::App for Pes6App {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.club_search)
                                         .desired_width(165.0)
-                                        .hint_text("Buscar equipo..."),
+                                        .hint_text("Search team..."),
                                 );
                                 ui.checkbox(&mut self.only_unmatched_filter, "Solo sin FotMob");
                                 if ui.small_button("Todos").clicked() {
@@ -1344,7 +1344,7 @@ impl eframe::App for Pes6App {
                                                     }
                                                     if ui
                                                         .small_button(
-                                                            egui::RichText::new("Buscar liga TM")
+                                                            egui::RichText::new("Search TM league")
                                                                 .color(egui::Color32::from_rgb(
                                                                     195, 145, 255,
                                                                 )),
@@ -1386,7 +1386,7 @@ impl eframe::App for Pes6App {
                                                             ),
                                                         )
                                                         .on_hover_text(
-                                                            "Lee todos los equipos de esa liga en Transfermarkt y los vincula por nombre automáticamente",
+                                                            "Reads all clubs from that Transfermarkt league and links them by name automatically",
                                                         )
                                                         .clicked()
                                                     {
@@ -1481,14 +1481,14 @@ impl eframe::App for Pes6App {
 
                     ui.horizontal(|ui| {
                         let update_btn = egui::Button::new(
-                            egui::RichText::new("Actualizar Option File").strong(),
+                            egui::RichText::new("Update Option File").strong(),
                         )
                         .min_size(egui::vec2(190.0, 36.0));
                         if ui.add_enabled(can_run, update_btn).clicked() {
                             self.start_run(false);
                         }
                         ui.add_space(8.0);
-                        let preview_btn = egui::Button::new("Vista previa (sin guardar)")
+                        let preview_btn = egui::Button::new("Preview (dry run)")
                             .min_size(egui::vec2(180.0, 36.0));
                         if ui.add_enabled(can_run, preview_btn).clicked() {
                             self.start_run(true);
@@ -1504,7 +1504,7 @@ impl eframe::App for Pes6App {
                     ui.add_space(8.0);
                     ui.label(
                         egui::RichText::new(
-                            "Cierra PES 6 antes de actualizar. Siempre se guarda un backup automático antes de escribir.",
+                            "Close PES 6 before updating. An automatic backup is always saved before writing.",
                         )
                         .small()
                         .weak(),
@@ -1562,8 +1562,8 @@ impl eframe::App for Pes6App {
                     ui.horizontal(|ui| {
                         let title = snap
                             .as_ref()
-                            .map(|s| format!("Vista previa PES 6 — {}", s.club_name))
-                            .unwrap_or_else(|| format!("Vista previa PES 6 — Club #{club_idx}"));
+                            .map(|s| format!("PES 6 Preview — {}", s.club_name))
+                            .unwrap_or_else(|| format!("PES 6 Preview — Club #{club_idx}"));
                         ui.heading(
                             egui::RichText::new(title).color(egui::Color32::from_rgb(120, 205, 255)),
                         );
@@ -1590,10 +1590,10 @@ impl eframe::App for Pes6App {
                         let form_txt = snap
                             .formation
                             .as_deref()
-                            .unwrap_or("Formación actual del OF");
+                            .unwrap_or("Current OF formation");
                         ui.label(
                             egui::RichText::new(format!(
-                                "Fuente: {}  |  Formación: {}  |  Traspasos: {}  |  Creados: {}  |  Dorsales: {}  |  Stats: {}",
+                                "Source: {}  |  Formation: {}  |  Transfers: {}  |  Created: {}  |  Shirts: {}  |  Stats: {}",
                                 snap.source,
                                 form_txt,
                                 report.transfers_applied.len(),
@@ -1803,9 +1803,9 @@ impl eframe::App for Pes6App {
                     let report = report.clone();
                     ui.add_space(8.0);
                     let title = if report.preview {
-                        "Vista previa completada (no se modificó el archivo)"
+                        "Preview completed (file was not modified)"
                     } else {
-                        "¡Option File actualizado correctamente!"
+                        "Option File updated successfully!"
                     };
                     ui.heading(
                         egui::RichText::new(title).color(egui::Color32::from_rgb(100, 210, 120)),
@@ -1816,7 +1816,7 @@ impl eframe::App for Pes6App {
                         report.matched_clubs, report.total_clubs_in_save, report.scraped_clubs
                     ));
                     ui.label(format!(
-                        "Traspasos: {} ({} contrastados)  |  Bio: {}  |  Stats ajustadas: {}  |  Creados: {}",
+                        "Transfers: {} ({} cross-checked)  |  Bio: {}  |  Stats adjusted: {}  |  Created: {}",
                         report.transfers_applied.len(),
                         report.corroborated_transfers.len(),
                         report.players_updated.len(),
@@ -1824,7 +1824,7 @@ impl eframe::App for Pes6App {
                         report.players_created.len(),
                     ));
                     ui.label(format!(
-                        "Dorsales: {}  |  Formaciones: {}  |  Capitanes: {}  |  Alineaciones: {}",
+                        "Shirts: {}  |  Formations: {}  |  Captains: {}  |  Lineups: {}",
                         report.shirts_updated,
                         report.formations_updated.len(),
                         report.captains_updated.len(),
@@ -1867,7 +1867,7 @@ impl eframe::App for Pes6App {
                     let msg = err.clone();
                     ui.add_space(16.0);
                     ui.heading(
-                        egui::RichText::new("Error durante la actualización")
+                        egui::RichText::new("Error during update")
                             .color(egui::Color32::from_rgb(240, 100, 100)),
                     );
                     ui.add_space(8.0);

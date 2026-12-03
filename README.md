@@ -2,82 +2,55 @@
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/javierchileno33)
 
-Aplicación de escritorio (y CLI) en **Rust** para mantener actualizado diariamente tu **Option File de Pro Evolution Soccer 6** (`KONAMI-WIN32PES6OPT`) con plantillas, traspasos, datos de jugadores, dorsales, capitanes y formaciones reales del fútbol actual.
+Desktop (GUI) and CLI tool written in **Rust** to keep your **Pro Evolution Soccer 6 Option File** (`KONAMI-WIN32PES6OPT`) updated daily with real-world squads, transfers, player bio data, shirt numbers, captains, modal formations, and starting lineups.
 
-Probado con **PES 6 Original**, **PECH 26** y **PES 6 The Den Patch 30**.
+Tested with **Original PES 6**, **PECH 26**, and **PES 6 The Den Patch 30**.
 
----
-
-## 🙏 ¡Un chillón de gracias a @gvoze32!
-
-Este proyecto **no existiría sin el increíble trabajo de [@gvoze32](https://github.com/gvoze32)**, creador original de **[FL Daily Edit](https://github.com/gvoze32/fldailyedit)** para Football Life 2027 / 2026 y PES 2021.
-
-**¡Un chillón de gracias a gvoze32** por diseñar una arquitectura tan limpia en Rust y publicarla bajo licencia **MIT**, permitiendo reutilizar sus módulos de scraping multifuente (`fl-sources`), normalización/fuzzy matching (`fl-text`), utilidades de archivos (`fl-fs`) y la idea completa de actualización diaria automática para traer esta magia también a nuestro querido **PES 6**!
-
-Agradecimientos también a **Compulsion** (*PESFan Editor*) y **PeterC10** (*COFPES-OF-Editor-6* / *PESEditor*) por documentar el formato binario y cifrado de `KONAMI-WIN32PES6OPT`.
+## Download
+Download `PES6DailyEdit.exe` from **[Releases](https://github.com/javierchileno33/pes6-daily-updater/releases/latest)** (portable Windows executable, no installation required).
 
 ---
 
-## ✨ Qué actualiza
+## Credits & Acknowledgments
 
-- **Selección de equipos por liga:** actualiza todos los clubes o elige equipos puntuales (o ligas completas) agrupados por liga desde la interfaz o con `--clubs`.
-- **Traspasos y plantillas:** altas, cesiones, regresos y bajas respetando el límite de 32 jugadores por club de PES 6.
-- **Contraste multifuente:** utiliza **FotMob** como fuente principal (con fallback automático SSR `__NEXT_DATA__`) y contrasta/reconcilia traspasos contra **Wikipedia, Transfermarkt, Sortitoutsi, BeSoccer, Sofascore y Soccerway**.
-- **Datos de jugadores:** actualiza edad, nacionalidad y posición registrada/jugable.
-- **Creación de jugadores faltantes:** cuando un futbolista real del club no existe en el Option File, crea su ficha en un slot libre (sin tocar clubes ni selecciones nacionales) con nombre (≤15 caracteres), nombre de camiseta, datos biométricos y stats realistas escalados al nivel del club y su posición.
-- **Dorsales reales** (`1..99`, sin duplicados).
-- **Capitanes.**
-- **Formaciones reales** (`4-3-3`, `4-2-3-1`, `4-4-2`, `4-1-4-1`, `3-5-2`, `3-4-3`, `5-3-2`, etc.).
-- **Once titular y suplentes** optimizados según la formación y valoraciones PES 6.
+This project **would not exist without the incredible work of [@gvoze32](https://github.com/gvoze32)**, original creator of **[FL Daily Edit](https://github.com/gvoze32/fldailyedit)** for Football Life 2027 / 2026 and PES 2021.
 
-## 🛡️ Seguridad
+Huge thanks to **gvoze32** for designing such a clean Rust architecture and publishing it under the **MIT** license, making it possible to reuse the multi-source scraping modules (`fl-sources`), text normalization/fuzzy matching (`fl-text`), file utilities (`fl-fs`), and the automated daily updater concept for **PES 6**.
 
-- Verifica los 10 checksums de bloques y la integridad estructural del Option File antes y después de escribir.
-- Crea un **backup automático** en `%LOCALAPPDATA%\PES6DailyEdit\backups\` antes de modificar tu archivo.
-- Incluye modo **Vista previa (sin guardar)** y reporte detallado en `%LOCALAPPDATA%\PES6DailyEdit\reports\`.
+Thanks also to **Compulsion** (*PESFan Editor*) and **PeterC10** (*COFPES-OF-Editor-6* / *PESEditor*) for documenting the binary format and encryption of `KONAMI-WIN32PES6OPT`.
 
-## 🚀 Cómo usar
+---
 
-1. **Cierra PES 6.**
-2. Abre `PES6DailyEdit.exe` (descárgalo desde la sección [Releases](https://github.com/javierchileno33/pes6-daily-updater/releases)).
-3. El programa autodetecta tu `KONAMI-WIN32PES6OPT` (incluyendo carpetas de parches como `PECH26` o `PES 6 The Den Patch 30`). También puedes elegirlo manualmente con **Examinar...**.
-4. Haz clic en **Vista previa (sin guardar)** para revisar los cambios o directamente en **Actualizar Option File**.
+## Features
+- **League & Club Selector:** update all clubs or select specific teams/leagues from the GUI or via `--clubs`.
+- **Transfers & Squads:** signings, loans, returns, and departures respecting PES 6's 32-player club squad limit.
+- **Multi-Source Cross-Checking:** uses **FotMob** as primary source (with automatic SSR `__NEXT_DATA__` parsing) and **Transfermarkt** (17-factor OVR model), cross-checking against **Wikipedia, Sortitoutsi, BeSoccer, Sofascore, and Soccerway**, plus **API-Football** and **ESPN** fallbacks.
+- **5-Match Tactics & Starting XI:** analyzes the last **5 finished matches** on both FotMob and Transfermarkt to extract each club's **modal formation** and **most frequent starters** (avoiding one-off cup rotation distortion).
+- **Automatic Missing Player Creation:** creates missing real-world players in free Option File slots (without touching national teams or other clubs) with realistic stats scaled by country, division tier, and minutes played.
+- **Shirt Numbers, Captains & Formations:** real shirt numbers (`1..99`), captains, and tactical formations (`4-3-3`, `4-2-3-1`, `4-4-2`, `4-1-4-1`, `3-5-2`, `3-4-3`, `5-3-2`, etc.) with 2-opt Starting XI + bench optimization.
 
-### Uso desde línea de comandos (CLI)
+## Safety
+- Verifies all 10 block checksums and Option File structural integrity before and after writing.
+- Creates an **automatic backup** in `%LOCALAPPDATA%\PES6DailyEdit\backups\` before modifying your file.
+- Includes **Preview (dry run)** mode and detailed reports in `%LOCALAPPDATA%\PES6DailyEdit\reports\`.
 
+## Usage
+1. **Close PES 6.**
+2. Open `PES6DailyEdit.exe`.
+3. It auto-detects `KONAMI-WIN32PES6OPT` (including patch folders like `PECH26` or `PES 6 The Den Patch 30`), or select it via **Browse...**.
+4. Click **Preview (dry run)** or **Update Option File**.
+
+### CLI Usage
 ```powershell
-# Inspeccionar un Option File (clubes, jugadores, slots libres)
-PES6DailyEdit.exe inspect --save "C:\ruta\a\KONAMI-WIN32PES6OPT"
+# Inspect an Option File (clubs, players, free slots)
+PES6DailyEdit.exe inspect --save "C:\path\to\KONAMI-WIN32PES6OPT"
 
-# Vista previa sin modificar el archivo
-PES6DailyEdit.exe run --save "C:\ruta\a\KONAMI-WIN32PES6OPT" --preview
+# Dry-run preview without modifying the file
+PES6DailyEdit.exe run --save "C:\path\to\KONAMI-WIN32PES6OPT" --preview
 
-# Actualizar solo equipos puntuales
-PES6DailyEdit.exe run --save "C:\ruta\a\KONAMI-WIN32PES6OPT" --clubs "Colo-Colo,Real Madrid" --preview
+# Update specific clubs only
+PES6DailyEdit.exe run --save "C:\path\to\KONAMI-WIN32PES6OPT" --clubs "Colo-Colo,Real Madrid" --preview
 
-# Actualizar el Option File (solo FotMob sin contraste multifuente: agregar --no-cross-check)
-PES6DailyEdit.exe run --save "C:\ruta\a\KONAMI-WIN32PES6OPT"
+# Update Option File (FotMob only, skip cross-check: add --no-cross-check)
+PES6DailyEdit.exe run --save "C:\path\to\KONAMI-WIN32PES6OPT"
 ```
-
-## 🛠️ Compilación desde código fuente
-
-```powershell
-cargo build --release -p pes6-app
-cargo test -p pes6-save
-```
-
-El ejecutable final se genera en `target\release\PES6DailyEdit.exe`.
-
----
-
-## ☕ Apoyar el proyecto
-
-Si esta herramienta te ahorra horas actualizando tus Option Files de PES 6 y quieres invitarme un café:
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/javierchileno33)
-
----
-
-## 📄 Licencia
-
-Distribuido bajo licencia **MIT** ([LICENSE](LICENSE)). Los componentes de terceros conservan sus licencias y atribuciones originales en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
