@@ -77,7 +77,7 @@ pub fn save_transfermarkt_clubs(map: &HashMap<String, TransfermarktClubRef>) {
 fn tm_cache_path(verein_id: i64) -> PathBuf {
     cache_dir()
         .join("transfermarkt")
-        .join(format!("tm_v3_{verein_id}.json"))
+        .join(format!("tm_v4_{verein_id}.json"))
 }
 
 fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<TransfermarktClubResult> {
@@ -873,6 +873,27 @@ fn build_full_tm_squad(
                 ovr -= 1;
             }
         }
+
+        // Absolute individual market-value floor so elite/top-flight players keep their real
+        // quality even if their club gets relegated to a lower or amateur division.
+        let mv_floor = if m.transfer_value >= 80_000_000 {
+            87
+        } else if m.transfer_value >= 50_000_000 {
+            85
+        } else if m.transfer_value >= 20_000_000 {
+            80
+        } else if m.transfer_value >= 8_000_000 {
+            77
+        } else if m.transfer_value >= 3_000_000 {
+            74
+        } else if m.transfer_value >= 1_000_000 {
+            71
+        } else if m.transfer_value >= 400_000 {
+            68
+        } else {
+            0
+        };
+        ovr = ovr.max(mv_floor);
 
         m.estimated_ovr = Some(ovr.clamp(56, 92) as u8);
     }
