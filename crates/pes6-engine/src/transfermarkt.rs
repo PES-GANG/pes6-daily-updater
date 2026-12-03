@@ -241,12 +241,36 @@ fn parse_tm_club_context(html_str: &str) -> (String, u8, Option<u8>, i64) {
     (country, tier, table_pos, total_mv_eur)
 }
 
+/// Parse a Transfermarkt market value in any supported currency (`€`, `£`, `$`, `R$`, `CHF`),
+/// with prefix or suffix currency and EN/ES/DE unit suffixes (`bn`, `m`, `mill.`, `mio.`, `k`,
+/// `th.`, `mil`, `tsd.`), converting everything cleanly into EUR.
 fn parse_eur_value(raw: &str) -> i64 {
-    let re = match Regex::new(r"(?i)€\s*(\d+(?:[.,]\d+)?)\s*(bn|m|k|th\.)?") {
+    let s = raw.trim();
+    if s.is_empty() || s == "-" {
+        return 0;
+    }
+    let lower = s.to_ascii_lowercase();
+    let fx_to_eur = if lower.contains("r$") || lower.contains("brl") {
+        0.16
+    } else if s.contains('£') || lower.contains("gbp") {
+        1.17
+    } else if s.contains('$') || lower.contains("usd") {
+        0.92
+    } else if lower.contains("chf") {
+        1.05
+    } else if s.contains('€') || lower.contains("eur") {
+        1.0
+    } else {
+        return 0;
+    };
+
+    let re = match Regex::new(
+        r"(?i)(\d+(?:[.,]\d+)?)\s*(bn|mill\.?|mio\.?|m|th\.?|tsd\.?|mil|k)?",
+    ) {
         Ok(r) => r,
         Err(_) => return 0,
     };
-    let Some(caps) = re.captures(raw) else {
+    let Some(caps) = re.captures(s) else {
         return 0;
     };
     let num_str = caps
@@ -256,15 +280,15 @@ fn parse_eur_value(raw: &str) -> i64 {
     let val: f64 = num_str.parse().unwrap_or(0.0);
     let unit = caps
         .get(2)
-        .map(|m| m.as_str().to_ascii_lowercase())
+        .map(|m| m.as_str().trim_end_matches('.').to_ascii_lowercase())
         .unwrap_or_default();
     let mult = match unit.as_str() {
         "bn" => 1_000_000_000.0,
-        "m" => 1_000_000.0,
-        "k" | "th." => 1_000.0,
+        "m" | "mill" | "mio" => 1_000_000.0,
+        "k" | "th" | "mil" | "tsd" => 1_000.0,
         _ => 1.0,
     };
-    (val * mult).round() as i64
+    (val * mult * fx_to_eur).round() as i64
 }
 
 /// Compute the club's baseline PES 6 OVR from FIFA country strength, division tier,
@@ -379,7 +403,9 @@ fn parse_kader_plus_html(html_str: &str) -> HashMap<String, KaderExtra> {
             if extra.joined_year.is_none() && t.contains('/') && !t.contains('(') {
                 extra.joined_year = parse_joined_year(t);
             }
-            if t.contains('€') && td.value().classes().any(|c| c == "rechts") {
+            if (t.contains('€') || t.contains('£') || t.contains('$') || t.contains("CHF"))
+                && td.value().classes().any(|c| c == "rechts")
+            {
                 let mv = parse_eur_value(t);
                 if mv > 0 {
                     extra.market_value_eur = mv;
