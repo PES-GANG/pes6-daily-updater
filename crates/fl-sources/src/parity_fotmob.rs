@@ -244,11 +244,12 @@ async fn formation_enrichment_matches_expected() {
             continue;
         }
         let found = scraper
-            .fetch_latest_team_formation(&data, team_id, &snapshot.club_name, &cache)
+            .fetch_recent_team_tactics(&data, team_id, &snapshot.club_name, &cache)
             .await
             .unwrap();
-        let (formation, url) =
-            found.map_or((Value::Null, json!("")), |(f, u)| (json!(f), json!(u)));
+        let (formation, url) = found
+            .and_then(|(f, u, _)| f.map(|f| (json!(f), json!(u))))
+            .unwrap_or((Value::Null, json!("")));
         assert_eq!(
             formation, wanted["enriched_formation"],
             "enriched formation {team_id}"

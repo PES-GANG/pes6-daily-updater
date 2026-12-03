@@ -24,11 +24,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
-use self::cache::{CachedFormation, TEAM_CACHE_TTL, TeamPayloadCache};
+use self::cache::{CachedLineup, TEAM_CACHE_TTL, TeamPayloadCache};
 pub use self::parse::window_disposition;
 use self::parse::{
     Disposition, extract_captain, extract_shirt_number_updates, extract_squad_snapshot,
-    extract_transfers_from_team_data, formation_from_match_page, parse_fotmob_item,
+    extract_transfers_from_team_data, lineup_from_match_page, parse_fotmob_item,
     payload_team_name, recent_team_match_pages,
 };
 use crate::dates::{DateError, DateRange, SinceDate, Window, resolve_date_range};
@@ -371,15 +371,16 @@ impl FotmobScraper {
         Ok(cache.update(team_id, team_obj, &response, now))
     }
 
-    /// Read a team's modal formation across its last 3 to 5 finished match pages
-    /// (so a single cup rotation does not overwrite the club's real tactical shape).
-    pub(crate) async fn fetch_latest_team_formation(
+    /// Read a team's modal formation and most frequent starters across its last 5
+    /// finished match pages (so a single cup rotation does not overwrite the club's
+    /// real tactical shape or regular Starting XI).
+    pub(crate) async fn fetch_recent_team_tactics(
         &self,
         data: &Value,
         team_id: i64,
         team_name: &str,
         cache: &TeamPayloadCache,
-    ) -> Result<Option<(String, String)>, FotmobError> {
+    ) -> Result<Option<(Option<String>, String, Vec<String>)>, FotmobError> {
         let pages = recent_team_match_pages(data, team_id, 5);
         if pages.is_empty() {
             return Ok(None);
@@ -403,49 +404,94 @@ impl FotmobScraper {
             }
         }
 
-        // Check up to 3 most recent finished matches (cached per match page URL) and pick the modal formation
-        let mut observed: Vec<(String, String)> = Vec::new();
-        for (page_url, _) in pages.into_iter().take(3) {
-            match cache.formation(team_id, &page_url, &visible_names) {
-                CachedFormation::Known(Some(f)) => {
-                    observed.push((f, page_url));
+        // Check up to 5 most recent finished matches (cached per match page URL)
+        let mut observed_formations: Vec<(String, String)> = Vec::new();
+        let mut starter_counts: std::collections::HashMap<String, (usize, usize, String)> =
+            std::collections::HashMap::new();
+        for (match_idx, (page_url, _)) in pages.into_iter().enumerate() {
+            let (formation, starters) = match cache.lineup(team_id, &page_url, &visible_names) {
+                CachedLineup::Known {
+                    formation,
+                    starters,
+                } => (formation, starters),
+                CachedLineup::Missing => {
+                    let request = Request::get(page_url.as_str())
+                        .headers(DEFAULT_HEADERS)
+                        .headers(PAGE_HEADERS);
+                    let html = match self.http.execute(&request, &self.options.retry).await {
+                        Ok(response) if response.status == 200 => response.text(),
+                        Ok(_) => continue,
+                        Err(HttpError::Cancelled) => return Err(FotmobError::Cancelled),
+                        Err(_) => continue,
+                    };
+                    let lineup = lineup_from_match_page(&html, team_id, &visible_names);
+                    let (formation, starters) = lineup
+                        .map(|l| (l.formation, l.starters))
+                        .unwrap_or((None, Vec::new()));
+                    cache.set_lineup(
+                        team_id,
+                        &page_url,
+                        &visible_names,
+                        formation.clone(),
+                        starters.clone(),
+                    );
+                    (formation, starters)
+                }
+            };
+            if let Some(f) = formation {
+                observed_formations.push((f, page_url));
+            }
+            for sname in starters {
+                let key = fl_text::fold_text(&sname);
+                if key.is_empty() {
                     continue;
                 }
-                CachedFormation::Known(None) => continue,
-                CachedFormation::Missing => {}
-            }
-            let request = Request::get(page_url.as_str())
-                .headers(DEFAULT_HEADERS)
-                .headers(PAGE_HEADERS);
-            let html = match self.http.execute(&request, &self.options.retry).await {
-                Ok(response) if response.status == 200 => response.text(),
-                Ok(_) => continue,
-                Err(HttpError::Cancelled) => return Err(FotmobError::Cancelled),
-                Err(_) => continue,
-            };
-            let formation = formation_from_match_page(&html, &visible_names);
-            cache.set_formation(team_id, &page_url, &visible_names, formation.clone());
-            if let Some(f) = formation {
-                observed.push((f, page_url));
+                starter_counts
+                    .entry(key)
+                    .and_modify(|(c, first_idx, _)| {
+                        *c += 1;
+                        if match_idx < *first_idx {
+                            *first_idx = match_idx;
+                        }
+                    })
+                    .or_insert((1, match_idx, sname));
             }
         }
 
-        if observed.is_empty() {
+        let best_formation = if observed_formations.is_empty() {
+            None
+        } else {
+            let mut counts: std::collections::HashMap<String, (usize, usize, String)> =
+                std::collections::HashMap::new();
+            for (idx, (form, url)) in observed_formations.into_iter().enumerate() {
+                counts
+                    .entry(form)
+                    .and_modify(|(c, _, _)| *c += 1)
+                    .or_insert((1, idx, url));
+            }
+            counts
+                .into_iter()
+                .max_by(|(_, (c1, i1, _)), (_, (c2, i2, _))| c1.cmp(c2).then_with(|| i2.cmp(i1)))
+                .map(|(form, (_, _, url))| (form, url))
+        };
+
+        let mut ranked_starters: Vec<(usize, usize, String)> =
+            starter_counts.into_values().collect();
+        ranked_starters.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let top_starters: Vec<String> = ranked_starters
+            .into_iter()
+            .take(11)
+            .map(|(_, _, name)| name)
+            .collect();
+
+        if best_formation.is_none() && top_starters.is_empty() {
             return Ok(None);
         }
-        let mut counts: std::collections::HashMap<String, (usize, usize, String)> =
-            std::collections::HashMap::new();
-        for (idx, (form, url)) in observed.into_iter().enumerate() {
-            counts
-                .entry(form)
-                .and_modify(|(c, _, _)| *c += 1)
-                .or_insert((1, idx, url));
-        }
-        let best = counts
-            .into_iter()
-            .max_by(|(_, (c1, i1, _)), (_, (c2, i2, _))| c1.cmp(c2).then_with(|| i2.cmp(i1)))
-            .map(|(form, (_, _, url))| (form, url));
-        Ok(best)
+        let (formation, source_url) = match best_formation {
+            Some((f, url)) => (Some(f), url),
+            None => (None, String::new()),
+        };
+        Ok(Some((formation, source_url, top_starters)))
     }
 
     async fn fetch_club(&self, run: &ClubRun<'_>, team_id: i64) -> Result<ClubResult, FotmobError> {
@@ -481,16 +527,20 @@ impl FotmobScraper {
             extract_transfers_from_team_data(&data, run.range.0, run.range.1, today);
         let roster_updates = extract_shirt_number_updates(&data, team_id, &team_name);
         let mut snapshot = extract_squad_snapshot(&data, team_id, &team_name);
-        let found_formation =
-            if snapshot.complete && snapshot.formation.is_none() && !run.skip_match_formations {
-                self.fetch_latest_team_formation(&data, team_id, &snapshot.club_name, run.cache)
-                    .await?
-            } else {
-                None
-            };
-        if let Some((formation, source_url)) = found_formation {
-            snapshot.formation = Some(formation);
-            snapshot.formation_source_url = source_url;
+        let recent_tactics = if snapshot.complete && !run.skip_match_formations {
+            self.fetch_recent_team_tactics(&data, team_id, &snapshot.club_name, run.cache)
+                .await?
+        } else {
+            None
+        };
+        if let Some((formation, source_url, starters)) = recent_tactics {
+            if let Some(form) = formation {
+                snapshot.formation = Some(form);
+                snapshot.formation_source_url = source_url;
+            }
+            if !starters.is_empty() {
+                snapshot.last_starters = starters;
+            }
         }
         let captains = extract_captain(&data, team_id, &team_name)
             .into_iter()

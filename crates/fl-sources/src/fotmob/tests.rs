@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::parse::{
     extract_captain, extract_shirt_number_updates, extract_squad_members, extract_squad_snapshot,
     extract_transfers_from_team_data, formation_from_match_page, latest_team_match_page,
-    parse_fotmob_item,
+    lineup_from_match_page, parse_fotmob_item, recent_team_match_pages,
 };
 use super::{ClubsRequest, FeedRequest, FotmobError, FotmobOptions, FotmobScraper, feed_url};
 use crate::dates::{SinceDate, Window};
@@ -588,6 +588,76 @@ fn match_page_formation_requires_a_named_team_summary() {
     assert_eq!(
         formation_from_match_page(html, &["Missing FC".to_owned()]),
         None
+    );
+}
+
+#[test]
+fn recent_team_match_pages_supports_overview_array_team_form() {
+    let payload = json!({
+        "overview": {
+            "teamForm": [
+                {
+                    "resultString": "W",
+                    "linkToMatch": "/matches/a-vs-b/123#9001",
+                    "tooltipText": {
+                        "utcTime": "2026-10-01T18:00:00Z",
+                        "homeTeamId": 42,
+                        "awayTeamId": 99,
+                        "homeTeam": "Club 42"
+                    }
+                },
+                {
+                    "resultString": "D",
+                    "linkToMatch": "/matches/c-vs-a/124#9002",
+                    "tooltipText": {
+                        "utcTime": "2026-10-05T18:00:00Z",
+                        "homeTeamId": 88,
+                        "awayTeamId": 42,
+                        "awayTeam": "Club 42"
+                    }
+                }
+            ]
+        }
+    });
+    let pages = recent_team_match_pages(&payload, 42, 5);
+    assert_eq!(
+        pages,
+        vec![
+            (
+                "https://www.fotmob.com/matches/c-vs-a/124".to_owned(),
+                Some("Club 42".to_owned())
+            ),
+            (
+                "https://www.fotmob.com/matches/a-vs-b/123".to_owned(),
+                Some("Club 42".to_owned())
+            ),
+        ]
+    );
+}
+
+#[test]
+fn lineup_from_match_page_extracts_next_data_formation_and_starters() {
+    let html = r#"<html><head><script id="__NEXT_DATA__" type="application/json">{
+        "props": {"pageProps": {"content": {"lineup": {
+            "homeTeam": {
+                "id": 42,
+                "name": "Club 42",
+                "formation": "4-3-3",
+                "starters": [{"name": "GK One"}, {"name": "CB Two"}]
+            },
+            "awayTeam": {
+                "id": 99,
+                "name": "Other FC",
+                "formation": "3-4-2-1",
+                "starters": [{"name": "Other Player"}]
+            }
+        }}}}
+    }</script></head><body></body></html>"#;
+    let lineup = lineup_from_match_page(html, 42, &["Club 42".to_owned()]).unwrap();
+    assert_eq!(lineup.formation.as_deref(), Some("4-3-3"));
+    assert_eq!(
+        lineup.starters,
+        vec!["GK One".to_owned(), "CB Two".to_owned()]
     );
 }
 

@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use regex::Regex;
-use scraper::{Html, Node};
+use scraper::{Html, Node, Selector};
 use serde_json::Value;
 
 use crate::dates::{parse_iso_date, parse_iso_datetime};
@@ -705,67 +705,70 @@ pub(crate) fn recent_team_match_pages(
         url: String,
         label: Option<String>,
     }
+    fn push_rows(rows: &[Value], team_id: i64, out: &mut Vec<Candidate>) {
+        for row in rows {
+            let Some(tooltip) = row.get("tooltipText").filter(|t| t.is_object()) else {
+                continue;
+            };
+            let home = optional_positive_int(tooltip.get("homeTeamId"));
+            let away = optional_positive_int(tooltip.get("awayTeamId"));
+            if home != Some(team_id) && away != Some(team_id) {
+                continue;
+            }
+            if !matches!(
+                str_or_empty(row.get("resultString")).to_uppercase().as_str(),
+                "W" | "D" | "L"
+            ) {
+                continue;
+            }
+            let Some(played_at) = parse_iso_datetime(&str_or_empty(tooltip.get("utcTime"))) else {
+                continue;
+            };
+            let link = trimmed(row.get("linkToMatch"));
+            if link.is_empty() {
+                continue;
+            }
+            let parts = split_url(&link);
+            let foreign_host = !parts.netloc.is_empty()
+                && !matches!(
+                    netloc_hostname(parts.netloc).as_str(),
+                    "fotmob.com" | "www.fotmob.com"
+                );
+            if foreign_host
+                || !parts.path.starts_with("/matches/")
+                || parts.fragment.is_empty()
+                || !parts.fragment.bytes().all(|b| b.is_ascii_digit())
+            {
+                continue;
+            }
+            let Ok(match_id) = parts.fragment.parse::<i64>() else {
+                continue;
+            };
+            let label = if home == Some(team_id) {
+                tooltip.get("homeTeam")
+            } else {
+                tooltip.get("awayTeam")
+            };
+            out.push(Candidate {
+                played_at,
+                match_id,
+                url: format!("https://www.fotmob.com{}", parts.path),
+                label: label
+                    .filter(|l| is_truthy(l))
+                    .map(|l| display_str(l).trim().to_owned()),
+            });
+        }
+    }
     fn visit(value: &Value, team_id: i64, out: &mut Vec<Candidate>) {
         match value {
             Value::Object(map) => {
-                if let Some(rows) = map
-                    .get("teamForm")
-                    .and_then(|forms| forms.get(team_id.to_string()))
-                    .and_then(Value::as_array)
-                {
-                    for row in rows {
-                        let Some(tooltip) = row.get("tooltipText").filter(|t| t.is_object()) else {
-                            continue;
-                        };
-                        let home = optional_positive_int(tooltip.get("homeTeamId"));
-                        let away = optional_positive_int(tooltip.get("awayTeamId"));
-                        if home != Some(team_id) && away != Some(team_id) {
-                            continue;
-                        }
-                        if !matches!(
-                            str_or_empty(row.get("resultString")).to_uppercase().as_str(),
-                            "W" | "D" | "L"
-                        ) {
-                            continue;
-                        }
-                        let Some(played_at) =
-                            parse_iso_datetime(&str_or_empty(tooltip.get("utcTime")))
-                        else {
-                            continue;
-                        };
-                        let link = trimmed(row.get("linkToMatch"));
-                        if link.is_empty() {
-                            continue;
-                        }
-                        let parts = split_url(&link);
-                        let foreign_host = !parts.netloc.is_empty()
-                            && !matches!(
-                                netloc_hostname(parts.netloc).as_str(),
-                                "fotmob.com" | "www.fotmob.com"
-                            );
-                        if foreign_host
-                            || !parts.path.starts_with("/matches/")
-                            || parts.fragment.is_empty()
-                            || !parts.fragment.bytes().all(|b| b.is_ascii_digit())
-                        {
-                            continue;
-                        }
-                        let Ok(match_id) = parts.fragment.parse::<i64>() else {
-                            continue;
-                        };
-                        let label = if home == Some(team_id) {
-                            tooltip.get("homeTeam")
-                        } else {
-                            tooltip.get("awayTeam")
-                        };
-                        out.push(Candidate {
-                            played_at,
-                            match_id,
-                            url: format!("https://www.fotmob.com{}", parts.path),
-                            label: label
-                                .filter(|l| is_truthy(l))
-                                .map(|l| display_str(l).trim().to_owned()),
-                        });
+                if let Some(team_form) = map.get("teamForm") {
+                    if let Some(rows) = team_form.as_array() {
+                        push_rows(rows, team_id, out);
+                    } else if let Some(rows) =
+                        team_form.get(team_id.to_string()).and_then(Value::as_array)
+                    {
+                        push_rows(rows, team_id, out);
                     }
                 }
                 for nested in map.values() {
@@ -833,4 +836,81 @@ pub(crate) fn formation_from_match_page(html: &str, team_names: &[String]) -> Op
         .captures_iter(&text)
         .find(|caps| known.contains(&fl_text::alnum_key(caps["team"].trim())))
         .map(|caps| caps["formation"].to_owned())
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MatchLineup {
+    pub formation: Option<String>,
+    pub starters: Vec<String>,
+}
+
+static NEXT_DATA_SELECTOR: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("script#__NEXT_DATA__").expect("static selector"));
+
+/// Extract a team's formation and starting XI from a FotMob match page.
+/// Prefers `__NEXT_DATA__` (`props.pageProps.content.lineup.{homeTeam, awayTeam}`)
+/// and falls back to the rendered summary text (`formation_from_match_page`).
+pub(crate) fn lineup_from_match_page(
+    html: &str,
+    team_id: i64,
+    team_names: &[String],
+) -> Option<MatchLineup> {
+    let known: HashSet<String> = team_names
+        .iter()
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| fl_text::alnum_key(name))
+        .collect();
+
+    let document = Html::parse_document(html);
+    if let Some(script) = document.select(&NEXT_DATA_SELECTOR).next() {
+        let json_text: String = script.text().collect();
+        if let Ok(root) = serde_json::from_str::<Value>(&json_text) {
+            if let Some(lineup) = root
+                .get("props")
+                .and_then(|p| p.get("pageProps"))
+                .and_then(|p| p.get("content"))
+                .and_then(|c| c.get("lineup"))
+                .and_then(Value::as_object)
+            {
+                for side in ["homeTeam", "awayTeam"] {
+                    let Some(team) = lineup.get(side).and_then(Value::as_object) else {
+                        continue;
+                    };
+                    let id_matches =
+                        optional_positive_int(team.get("id")) == Some(team_id) && team_id > 0;
+                    let name_matches = team
+                        .get("name")
+                        .map(|n| fl_text::alnum_key(&trimmed(Some(n))))
+                        .is_some_and(|k| !k.is_empty() && known.contains(&k));
+                    if !id_matches && !name_matches {
+                        continue;
+                    }
+                    let formation = team.get("formation").and_then(formation_label);
+                    let starters: Vec<String> = team
+                        .get("starters")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|m| {
+                                    let n = trimmed(m.get("name"));
+                                    (!n.is_empty()).then_some(n)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if formation.is_some() || !starters.is_empty() {
+                        return Some(MatchLineup {
+                            formation,
+                            starters,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    formation_from_match_page(html, team_names).map(|f| MatchLineup {
+        formation: Some(f),
+        starters: Vec::new(),
+    })
 }

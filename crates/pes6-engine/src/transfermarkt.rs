@@ -77,7 +77,7 @@ pub fn save_transfermarkt_clubs(map: &HashMap<String, TransfermarktClubRef>) {
 fn tm_cache_path(verein_id: i64) -> PathBuf {
     cache_dir()
         .join("transfermarkt")
-        .join(format!("tm_v4_{verein_id}.json"))
+        .join(format!("tm_v5_{verein_id}.json"))
 }
 
 fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<TransfermarktClubResult> {
@@ -359,10 +359,11 @@ fn parse_kader_plus_html(html_str: &str) -> HashMap<String, KaderExtra> {
     };
 
     for row in doc.select(&row_sel) {
-        let name = row
+        let name_el = row
             .select(&name_desktop_sel)
             .next()
-            .or_else(|| row.select(&name_fallback_sel).next())
+            .or_else(|| row.select(&name_fallback_sel).next());
+        let name = name_el
             .map(|el| el.text().collect::<String>().trim().to_owned())
             .unwrap_or_default();
         if name.is_empty() {
@@ -422,50 +423,56 @@ struct FixturesSummary {
     modal_formation: Option<String>,
     gf_per_game: Option<f64>,
     ga_per_game: Option<f64>,
+    recent_match_urls: Vec<String>,
 }
 
-/// Extract modal formation AND team GF/PJ + GC/PJ from Transfermarkt expanded fixtures HTML
+fn extract_tm_player_id(href: &str) -> Option<String> {
+    let (_, rest) = href.split_once("/profil/spieler/")?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    (!digits.is_empty()).then_some(digits)
+}
+
+fn pick_modal_formation<'a>(forms: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut counts: HashMap<&'a str, (usize, usize)> = HashMap::new();
+    for (idx, f) in forms.enumerate() {
+        counts
+            .entry(f)
+            .and_modify(|(c, last)| {
+                *c += 1;
+                *last = idx;
+            })
+            .or_insert((1, idx));
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, (cnt, last))| (*cnt, *last))
+        .map(|(f, _)| f.to_owned())
+}
+
+/// Extract modal formation (from the last 5 played matches), team GF/PJ + GC/PJ,
+/// and up to 5 recent match report URLs from Transfermarkt expanded fixtures HTML
 /// (`/spielplandatum/verein/<id>/plus/1`).
 fn parse_fixtures_summary_html(html_str: &str) -> FixturesSummary {
     let doc = Html::parse_document(html_str);
-    let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
-    let mut order = 0usize;
-
-    if let (Ok(td_sel), Ok(form_re)) = (
-        Selector::parse("td.zentriert"),
-        Regex::new(r"^([345]-[1-5]-[1-5](?:-[1-3])?)\b"),
-    ) {
-        for td in doc.select(&td_sel) {
-            let txt = td.text().collect::<String>();
-            let trimmed = txt.trim();
-            if let Some(caps) = form_re.captures(trimmed) {
-                if let Some(m) = caps.get(1) {
-                    order += 1;
-                    let entry = counts.entry(m.as_str().to_owned()).or_insert((0, 0));
-                    entry.0 += 1;
-                    entry.1 = order;
-                }
-            }
-        }
-    }
-
-    let modal_formation = counts
-        .into_iter()
-        .max_by_key(|(_, (cnt, last_seen))| (*cnt, *last_seen))
-        .map(|(f, _)| f);
-
-    // Parse match scores (with H/A venue) for team GF/PJ & GC/PJ
     let mut gf = 0u32;
     let mut ga = 0u32;
     let mut played = 0u32;
-    if let (Ok(tr_sel), Ok(td_sel), Ok(score_re)) = (
+    let mut all_forms: Vec<String> = Vec::new();
+    let mut played_rows: Vec<(Option<String>, Option<String>)> = Vec::new();
+
+    if let (Ok(tr_sel), Ok(td_sel), Ok(a_sel), Ok(score_re), Ok(form_re)) = (
         Selector::parse("div.responsive-table table tbody tr"),
         Selector::parse("td"),
+        Selector::parse("a[href]"),
         Regex::new(r"^(\d+)\s*:\s*(\d+)$"),
+        Regex::new(r"^([345]-[1-5]-[1-5](?:-[1-3])?)\b"),
     ) {
         for tr in doc.select(&tr_sel) {
             let mut venue: Option<&str> = None;
             let mut score: Option<(u32, u32)> = None;
+            let mut row_form: Option<String> = None;
+            let mut report_url: Option<String> = None;
+
             for td in tr.select(&td_sel) {
                 let txt = td.text().collect::<String>();
                 let t = txt.trim();
@@ -475,8 +482,28 @@ fn parse_fixtures_summary_html(html_str: &str) -> FixturesSummary {
                     if let (Ok(a), Ok(b)) = (c[1].parse::<u32>(), c[2].parse::<u32>()) {
                         score = Some((a, b));
                     }
+                } else if row_form.is_none() {
+                    if let Some(caps) = form_re.captures(t) {
+                        row_form = Some(caps[1].to_owned());
+                    }
+                }
+                if report_url.is_none() {
+                    for a in td.select(&a_sel) {
+                        if let Some(href) = a.value().attr("href") {
+                            if href.contains("/index/spielbericht/") {
+                                let path = href.split('#').next().unwrap_or(href);
+                                report_url = Some(if path.starts_with("http") {
+                                    path.to_owned()
+                                } else {
+                                    format!("https://www.transfermarkt.com{path}")
+                                });
+                                break;
+                            }
+                        }
+                    }
                 }
             }
+
             if let (Some(v), Some((s1, s2))) = (venue, score) {
                 if v == "H" {
                     gf += s1;
@@ -486,9 +513,34 @@ fn parse_fixtures_summary_html(html_str: &str) -> FixturesSummary {
                     ga += s1;
                 }
                 played += 1;
+                if let Some(ref f) = row_form {
+                    all_forms.push(f.clone());
+                }
+                played_rows.push((row_form, report_url));
             }
         }
     }
+
+    // Prefer the modal formation over the last 5 played matches; fall back to all played matches.
+    let last_5_forms: Vec<&str> = played_rows
+        .iter()
+        .rev()
+        .take(5)
+        .filter_map(|(f, _)| f.as_deref())
+        .collect();
+    let modal_formation = if !last_5_forms.is_empty() {
+        // Iterate oldest -> newest among the last 5 so ties break to most recent.
+        pick_modal_formation(last_5_forms.into_iter().rev())
+    } else {
+        pick_modal_formation(all_forms.iter().map(String::as_str))
+    };
+
+    let recent_match_urls: Vec<String> = played_rows
+        .into_iter()
+        .rev()
+        .filter_map(|(_, url)| url)
+        .take(5)
+        .collect();
 
     let (gf_per_game, ga_per_game) = if played >= 3 {
         (
@@ -503,11 +555,57 @@ fn parse_fixtures_summary_html(html_str: &str) -> FixturesSummary {
         modal_formation,
         gf_per_game,
         ga_per_game,
+        recent_match_urls,
     }
+}
+
+/// Extract a club's formation and starting XI Transfermarkt player IDs from a
+/// Transfermarkt match report page (`/spielbericht/index/spielbericht/<id>`).
+fn parse_tm_match_report_lineup(html_str: &str, verein_id: &str) -> (Option<String>, Vec<String>) {
+    let verein_marker = format!("/verein/{verein_id}");
+    let form_re = Regex::new(r"^\s*([345]-[1-5]-[1-5](?:-[1-3])?)\b").expect("static regex");
+    let player_re =
+        Regex::new(r#"<span class="formation-number-name"[^>]*>\s*<a[^>]*href="([^"]*)"#)
+            .expect("static regex");
+
+    let mut parts = html_str.split("Starting Line-up:");
+    let Some(mut prev) = parts.next() else {
+        return (None, Vec::new());
+    };
+    for chunk in parts {
+        let header_window_start = prev
+            .len()
+            .saturating_sub(2500)
+            .max(0);
+        let mut safe_start = header_window_start;
+        while safe_start < prev.len() && !prev.is_char_boundary(safe_start) {
+            safe_start += 1;
+        }
+        let header = &prev[safe_start..];
+        let is_target_team = header.contains(&verein_marker);
+        prev = chunk;
+        if !is_target_team {
+            continue;
+        }
+        let formation = form_re.captures(chunk).map(|c| c[1].to_owned());
+        let pitch_end = chunk.find("Substitutes").unwrap_or(chunk.len());
+        let pitch = &chunk[..pitch_end];
+        let mut starter_ids = Vec::new();
+        for caps in player_re.captures_iter(pitch) {
+            if let Some(pid) = extract_tm_player_id(&caps[1]) {
+                if !starter_ids.contains(&pid) {
+                    starter_ids.push(pid);
+                }
+            }
+        }
+        return (formation, starter_ids);
+    }
+    (None, Vec::new())
 }
 
 struct RawPlayerRow {
     member: SquadMember,
+    tm_player_id: Option<String>,
     in_squad: u32,
     appearances: u32,
     subs_on: u32,
@@ -524,6 +622,7 @@ fn build_full_tm_squad(
     stats_html: &str,
     kader_map: &HashMap<String, KaderExtra>,
     fix: &FixturesSummary,
+    recent_starters: &HashMap<String, (usize, usize)>,
 ) -> (Vec<SquadMember>, Vec<String>, Option<String>, String, u8) {
     let (country, tier, table_pos, total_mv_eur) = parse_tm_club_context(stats_html);
     let club_base_ovr = compute_club_base_ovr(&country, tier, table_pos, total_mv_eur);
@@ -565,15 +664,19 @@ fn build_full_tm_squad(
     let mut seen = HashSet::new();
 
     for row in doc.select(&row_sel) {
-        let name = row
+        let name_el = row
             .select(&name_desktop_sel)
             .next()
-            .or_else(|| row.select(&name_fallback_sel).next())
+            .or_else(|| row.select(&name_fallback_sel).next());
+        let name = name_el
             .map(|el| el.text().collect::<String>().trim().to_owned())
             .unwrap_or_default();
         if name.is_empty() {
             continue;
         }
+        let tm_player_id = name_el
+            .and_then(|el| el.value().attr("href"))
+            .and_then(extract_tm_player_id);
         let fold = fl_text::fold_text(&name);
         if !seen.insert(fold.clone()) {
             continue;
@@ -681,6 +784,7 @@ fn build_full_tm_squad(
                 defence_bonus: 0,
                 physical_bonus: 0,
             },
+            tm_player_id,
             in_squad,
             appearances,
             subs_on,
@@ -692,33 +796,42 @@ fn build_full_tm_squad(
         });
     }
 
-    // 1. Select Starting XI by minutes played: #1 GK + top 10 outfield
-    let mut gks: Vec<(usize, u32)> = rows
+    // 1. Select Starting XI: prefer most frequent starters from the last 5 match reports,
+    // falling back to season minutes played (#1 GK + top 10 outfield).
+    let starter_score = |r: &RawPlayerRow| -> (usize, usize, u32) {
+        let (starts, first_seen) = r
+            .tm_player_id
+            .as_deref()
+            .and_then(|pid| recent_starters.get(pid).copied())
+            .unwrap_or((0, usize::MAX));
+        (starts, usize::MAX - first_seen, r.minutes)
+    };
+    let mut gks: Vec<(usize, (usize, usize, u32), u32)> = rows
         .iter()
         .enumerate()
         .filter(|(_, r)| r.member.position == "GK")
-        .map(|(i, r)| (i, r.minutes))
+        .map(|(i, r)| (i, starter_score(r), r.minutes))
         .collect();
     gks.sort_by(|a, b| b.1.cmp(&a.1));
 
-    let mut outfield: Vec<(usize, u32)> = rows
+    let mut outfield: Vec<(usize, (usize, usize, u32), u32)> = rows
         .iter()
         .enumerate()
         .filter(|(_, r)| r.member.position != "GK")
-        .map(|(i, r)| (i, r.minutes))
+        .map(|(i, r)| (i, starter_score(r), r.minutes))
         .collect();
     outfield.sort_by(|a, b| b.1.cmp(&a.1));
 
     let mut starter_indices = HashSet::new();
     let mut starters: Vec<String> = Vec::with_capacity(11);
-    if let Some(&(idx, mins)) = gks.first() {
-        if mins > 0 {
+    if let Some(&(idx, sc, mins)) = gks.first() {
+        if sc.0 > 0 || mins > 0 {
             starter_indices.insert(idx);
             starters.push(rows[idx].member.player_name.clone());
         }
     }
-    for (idx, mins) in outfield.into_iter().take(10) {
-        if mins > 0 {
+    for (idx, sc, mins) in outfield.into_iter().take(10) {
+        if sc.0 > 0 || mins > 0 {
             starter_indices.insert(idx);
             starters.push(rows[idx].member.player_name.clone());
         }
@@ -983,16 +1096,53 @@ pub async fn fetch_transfermarkt_club(
         .ok()
         .map(|r| parse_kader_plus_html(&r.text()))
         .unwrap_or_default();
-    let fix_summary = fix_res
+    let mut fix_summary = fix_res
         .map(|r| parse_fixtures_summary_html(&r.text()))
         .unwrap_or(FixturesSummary {
             modal_formation: None,
             gf_per_game: None,
             ga_per_game: None,
+            recent_match_urls: Vec::new(),
         });
 
+    let mut recent_starters: HashMap<String, (usize, usize)> = HashMap::new();
+    if want_formation && !fix_summary.recent_match_urls.is_empty() {
+        let futs = fix_summary.recent_match_urls.iter().map(|url| {
+            let req = Request::get(url).headers(headers);
+            async move { http.get_ok(&req, &RetryPolicy::NONE).await.ok() }
+        });
+        let match_pages = futures_util::future::join_all(futs).await;
+        let mut match_forms: Vec<String> = Vec::new();
+        for (match_idx, resp) in match_pages.into_iter().enumerate() {
+            let Some(resp) = resp else {
+                continue;
+            };
+            let (form, starter_ids) =
+                parse_tm_match_report_lineup(&resp.text(), &tm_ref.verein_id.to_string());
+            if let Some(f) = form {
+                match_forms.push(f);
+            }
+            for pid in starter_ids {
+                recent_starters
+                    .entry(pid)
+                    .and_modify(|(c, first)| {
+                        *c += 1;
+                        if match_idx < *first {
+                            *first = match_idx;
+                        }
+                    })
+                    .or_insert((1, match_idx));
+            }
+        }
+        if !match_forms.is_empty() {
+            fix_summary.modal_formation =
+                pick_modal_formation(match_forms.iter().rev().map(String::as_str))
+                    .or(fix_summary.modal_formation);
+        }
+    }
+
     let (members, last_starters, captain, context_label, club_tier_ovr) =
-        build_full_tm_squad(&stats_html, &kader_map, &fix_summary);
+        build_full_tm_squad(&stats_html, &kader_map, &fix_summary, &recent_starters);
     if members.is_empty() {
         return None;
     }
@@ -1156,4 +1306,66 @@ pub fn match_tm_league_to_pes6(
     }
 
     matched
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_fixtures_uses_last_5_played_matches_and_collects_urls() {
+        let html = r#"
+        <div class="responsive-table"><table><tbody>
+            <tr><td>H</td><td class="zentriert">3-4-2-1</td><td><a href="/spielbericht/index/spielbericht/101">1:0</a></td></tr>
+            <tr><td>A</td><td class="zentriert">3-4-2-1</td><td><a href="/spielbericht/index/spielbericht/102">0:2</a></td></tr>
+            <tr><td>H</td><td class="zentriert">3-4-2-1</td><td><a href="/spielbericht/index/spielbericht/103">1:1</a></td></tr>
+            <tr><td>A</td><td class="zentriert">4-2-3-1</td><td><a href="/spielbericht/index/spielbericht/104">1:2</a></td></tr>
+            <tr><td>H</td><td class="zentriert">4-2-3-1</td><td><a href="/spielbericht/index/spielbericht/105">2:0</a></td></tr>
+            <tr><td>A</td><td class="zentriert">4-2-3-1</td><td><a href="/spielbericht/index/spielbericht/106">0:1</a></td></tr>
+            <tr><td>H</td><td class="zentriert">4-3-3</td><td><a href="/spielbericht/index/spielbericht/107">3:1</a></td></tr>
+            <tr><td>A</td><td class="zentriert">4-4-2</td><td><a href="/spielbericht/index/spielbericht/108">1:1</a></td></tr>
+            <tr><td>H</td><td class="zentriert">3-5-2</td><td><a href="/spielbericht/index/spielbericht/109">-:-</a></td></tr>
+        </tbody></table></div>"#;
+        let summary = parse_fixtures_summary_html(html);
+        // Last 5 played matches are 104..108 -> three 4-2-3-1 vs one 4-3-3 and one 4-4-2
+        assert_eq!(summary.modal_formation.as_deref(), Some("4-2-3-1"));
+        assert_eq!(
+            summary.recent_match_urls,
+            vec![
+                "https://www.transfermarkt.com/spielbericht/index/spielbericht/108",
+                "https://www.transfermarkt.com/spielbericht/index/spielbericht/107",
+                "https://www.transfermarkt.com/spielbericht/index/spielbericht/106",
+                "https://www.transfermarkt.com/spielbericht/index/spielbericht/105",
+                "https://www.transfermarkt.com/spielbericht/index/spielbericht/104",
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_match_report_lineup_extracts_target_team_formation_and_starters() {
+        let html = r#"
+        <div class="box">
+            <a href="/other/startseite/verein/3008">Other FC</a>
+            <div>Starting Line-up: 5-4-1</div>
+            <div class="formation-player-container">
+                <span class="formation-number-name"><a href="/other-gk/profil/spieler/111">GK</a></span>
+            </div>
+            <div>Substitutes</div>
+        </div>
+        <div class="box">
+            <a href="/target/startseite/verein/985">Target FC</a>
+            <div>Starting Line-up: 4-2-3-1</div>
+            <div class="formation-player-container">
+                <span class="formation-number-name"><a href="/gk/profil/spieler/201">Keeper</a></span>
+            </div>
+            <div class="formation-player-container">
+                <span class="formation-number-name"><a href="/cf/profil/spieler/202">Striker</a></span>
+            </div>
+            <div>Substitutes</div>
+            <span class="formation-number-name"><a href="/sub/profil/spieler/999">Sub</a></span>
+        </div>"#;
+        let (form, starters) = parse_tm_match_report_lineup(html, "985");
+        assert_eq!(form.as_deref(), Some("4-2-3-1"));
+        assert_eq!(starters, vec!["201".to_owned(), "202".to_owned()]);
+    }
 }
