@@ -177,6 +177,30 @@ fn pair_players(a: &[LineupSpot], b: &[LineupSpot]) -> Vec<(usize, usize)> {
     pairs
 }
 
+/// Minimum starters of a found team that must be in the club's squad to accept the
+/// team (homonyms: Recoleta of Chile vs Recoleta of Paraguay).
+pub const SQUAD_CHECK_MIN: usize = 5;
+
+/// Best number of starters, over `lineups`, that are in `squad` (player names).
+pub fn squad_overlap(lineups: &[RealLineup], squad: &[String]) -> usize {
+    lineups
+        .iter()
+        .map(|l| {
+            l.players
+                .iter()
+                .filter(|p| squad.iter().any(|n| player_score(&p.name, n) >= SAME_PLAYER_SCORE))
+                .count()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Whether a team found by name is really the club: at least [`SQUAD_CHECK_MIN`]
+/// starters of one of its lineups are in the squad. An unknown squad accepts.
+pub fn lineups_fit_squad(lineups: &[RealLineup], squad: &[String]) -> bool {
+    squad.is_empty() || lineups.is_empty() || squad_overlap(lineups, squad) >= SQUAD_CHECK_MIN
+}
+
 fn same_match(a: &RealLineup, b: &RealLineup) -> bool {
     match (a.match_date, b.match_date) {
         (Some(da), Some(db)) => (da - db).num_days().abs() <= 1,
@@ -608,6 +632,18 @@ mod tests {
         assert_eq!(c.formation.as_deref(), Some("4-3-3"));
         assert_eq!(c.reference.unwrap().match_date, NaiveDate::from_ymd_opt(2026, 11, 22));
         assert_eq!(c.latest.unwrap().formation.as_deref(), Some("3-5-2"));
+    }
+
+    #[test]
+    fn homonym_teams_fail_the_squad_check() {
+        let ours = lineup("Flashscore", Some((2026, 11, 29)), XI, false);
+        let squad: Vec<String> = XI.iter().map(|n| n.to_string()).collect();
+        assert!(lineups_fit_squad(std::slice::from_ref(&ours), &squad));
+        let other: [&str; 11] = ["A Uno", "B Dos", "C Tres", "D Cuatro", "E Cinco", "F Seis",
+            "G Siete", "H Ocho", "I Nueve", "J Diez", "K Once"];
+        let theirs = lineup("Flashscore", Some((2026, 11, 29)), other, false);
+        assert!(!lineups_fit_squad(&[theirs], &squad));
+        assert!(lineups_fit_squad(&[ours], &[]), "unknown squad accepts");
     }
 
     #[test]

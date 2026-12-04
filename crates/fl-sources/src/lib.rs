@@ -2,6 +2,7 @@
 
 pub mod besoccer;
 pub mod dates;
+pub mod flashscore_lineups;
 pub mod fotmob;
 pub mod http;
 pub mod leagues;

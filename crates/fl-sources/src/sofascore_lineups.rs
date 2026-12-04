@@ -167,7 +167,7 @@ pub fn search_queries(names: &[&str]) -> Vec<String> {
 }
 
 /// Score a Sofascore team name against the PES 6 club name (higher is better; 0 = no match).
-fn name_score(pes_name: &str, sofa_name: &str) -> u32 {
+pub fn name_score(pes_name: &str, sofa_name: &str) -> u32 {
     let a = name_key(pes_name);
     let b = name_key(sofa_name);
     if a.is_empty() || b.is_empty() {
