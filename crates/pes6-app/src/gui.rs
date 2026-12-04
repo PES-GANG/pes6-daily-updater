@@ -62,6 +62,9 @@ pub struct Pes6App {
     saved_manual_ids: HashMap<String, i64>,
     /// Persisted user-linked Transfermarkt club URLs keyed by lowercase club name.
     tm_clubs: HashMap<String, TransfermarktClubRef>,
+    /// PES6.exe checked for the ml5000 patch, and its status.
+    pes6_exe: Option<std::path::PathBuf>,
+    ml5000: pes6_engine::exe_patch::Ml5000Status,
     /// Per-league Transfermarkt competition URL input (`league_idx -> url`).
     league_tm_inputs: HashMap<usize, String>,
     /// Per-league status message after linking from Transfermarkt (`league_idx -> (ok, msg)`).
@@ -101,7 +104,18 @@ impl Pes6App {
         if let Some(p) = detected {
             options.save_path = p;
         }
-        options.formation_mode = pes6_engine::load_settings().formation_mode;
+        let settings = pes6_engine::load_settings();
+        options.formation_mode = settings.formation_mode;
+        options.new_player_ids = settings.new_player_ids;
+        let pes6_exe = settings
+            .pes6_exe
+            .clone()
+            .filter(|p| p.is_file())
+            .or_else(|| pes6_engine::exe_patch::guess_pes6_exe(&options.save_path));
+        let ml5000 = pes6_exe
+            .as_deref()
+            .map(pes6_engine::exe_patch::ml5000_status)
+            .unwrap_or(pes6_engine::exe_patch::Ml5000Status::Unknown);
 
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -124,6 +138,8 @@ impl Pes6App {
             unlinked_clubs: HashSet::new(),
             saved_manual_ids,
             tm_clubs,
+            pes6_exe,
+            ml5000,
             league_tm_inputs: HashMap::new(),
             league_tm_status: HashMap::new(),
             league_tm_pending: Arc::new(Mutex::new(None)),
@@ -1131,6 +1147,80 @@ impl eframe::App for Pes6App {
                             pes6_engine::save_settings(&st);
                         }
                     });
+
+                    // Where new players are created (Master League ids 4784–4999).
+                    ui.add_space(4.0);
+                    {
+                        use pes6_engine::exe_patch::Ml5000Status;
+                        use pes6_engine::NewPlayerIds;
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Jugadores nuevos:").strong());
+                            let before = self.options.new_player_ids;
+                            ui.radio_value(
+                                &mut self.options.new_player_ids,
+                                NewPlayerIds::SafeSlots,
+                                "Cupos seguros (< 4414)",
+                            )
+                            .on_hover_text(
+                                "Úsalo si tu PES6.exe NO tiene el parche ml5000 o no quieres depender de él. Crea a los jugadores en cupos vacíos bajo 4414 y, si no quedan, reemplaza copias repetidas y agentes libres débiles. Funciona con cualquier PES6.exe.",
+                            );
+                            ui.radio_value(
+                                &mut self.options.new_player_ids,
+                                NewPlayerIds::UnusedIds,
+                                "Usar también 4784–4999",
+                            )
+                            .on_hover_text(
+                                "Úsalo si parchaste PES6.exe con ml5000 (desde PES 6 Editor AIo: Fixes). Usa los cupos vacíos 4784–4999 antes de reemplazar agentes libres, así no se pierde ningún jugador del juego. Sin el parche, en Liga Master esos jugadores salen con stats en 1.",
+                            );
+                            if self.options.new_player_ids != before {
+                                let mut st = pes6_engine::load_settings();
+                                st.new_player_ids = self.options.new_player_ids;
+                                pes6_engine::save_settings(&st);
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            let (txt, color) = match self.ml5000 {
+                                Ml5000Status::Patched => (
+                                    "PES6.exe con parche ml5000 ✓ — puedes usar 4784–4999".to_owned(),
+                                    egui::Color32::from_rgb(100, 210, 120),
+                                ),
+                                Ml5000Status::Unpatched => (
+                                    "PES6.exe sin parche ml5000 — usa \"Cupos seguros\"".to_owned(),
+                                    egui::Color32::from_rgb(230, 180, 90),
+                                ),
+                                Ml5000Status::Unknown => (
+                                    if self.pes6_exe.is_some() {
+                                        "PES6.exe no reconocido (no se puede verificar ml5000)".to_owned()
+                                    } else {
+                                        "PES6.exe no encontrado — elígelo para verificar ml5000".to_owned()
+                                    },
+                                    egui::Color32::GRAY,
+                                ),
+                            };
+                            ui.label(egui::RichText::new(txt).small().color(color));
+                            if self.options.new_player_ids == NewPlayerIds::UnusedIds
+                                && self.ml5000 == Ml5000Status::Unpatched
+                            {
+                                ui.label(
+                                    egui::RichText::new("⚠ sin parche, esos jugadores tendrán stats 1 en Liga Master")
+                                        .small()
+                                        .color(egui::Color32::from_rgb(240, 100, 100)),
+                                );
+                            }
+                            if ui.small_button("Elegir PES6.exe…").clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("PES6.exe", &["exe"])
+                                    .pick_file()
+                                {
+                                    self.ml5000 = pes6_engine::exe_patch::ml5000_status(&path);
+                                    let mut st = pes6_engine::load_settings();
+                                    st.pes6_exe = Some(path.clone());
+                                    pes6_engine::save_settings(&st);
+                                    self.pes6_exe = Some(path);
+                                }
+                            }
+                        });
+                    }
 
                     // Fixed data sources (no selector): FotMob + Transfermarkt.
                     ui.add_space(4.0);

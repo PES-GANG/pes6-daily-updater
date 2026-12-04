@@ -46,6 +46,12 @@ pub struct AppSettings {
     /// Last choice of "formación habitual" / "último partido".
     #[serde(default)]
     pub formation_mode: crate::config::FormationMode,
+    /// Where new players go (safe slots or also 4784–4999 with ml5000).
+    #[serde(default)]
+    pub new_player_ids: crate::config::NewPlayerIds,
+    /// PES6.exe used to check the ml5000 patch (chosen by the user or found near the OF).
+    #[serde(default)]
+    pub pes6_exe: Option<std::path::PathBuf>,
 }
 
 pub fn load_settings() -> AppSettings {

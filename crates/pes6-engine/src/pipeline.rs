@@ -717,7 +717,16 @@ pub async fn run_update(
     // 5. Apply updates per club (using O(1) free-slot queue and O(1) player_clubs map)
     let total_snaps = scrape.squad_snapshots.len();
     let mut claimed_players: HashSet<u16> = HashSet::new();
-    let mut free_slots = of.collect_free_player_slots();
+    let use_unused = options.new_player_ids == crate::config::NewPlayerIds::UnusedIds;
+    let mut free_slots = of.collect_free_player_slots_with(use_unused);
+    report.sources_summary.push(
+        if use_unused {
+            "Jugadores nuevos: cupos vacíos < 4414 y 4784–4999 (PES6.exe con ml5000)"
+        } else {
+            "Jugadores nuevos: cupos seguros < 4414 (4784–4999 solo como último recurso)"
+        }
+        .to_owned(),
+    );
     let mut club_average_overall: HashMap<usize, u8> = HashMap::new();
 
     // Precompute average overall rating per club so newly created players match their club's tier

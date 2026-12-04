@@ -7,7 +7,8 @@ pub mod pipeline;
 pub mod sofascore;
 pub mod transfermarkt;
 
-pub use config::{ClubPreviewSnapshot, FormationMode, ProgressEvent, RunReport, UpdateOptions};
+pub mod exe_patch;
+pub use config::{ClubPreviewSnapshot, FormationMode, NewPlayerIds, ProgressEvent, RunReport, UpdateOptions};
 pub use paths::{
     AppSettings, app_data_dir, backups_dir, discover_option_files, load_manual_fotmob_ids,
     load_settings, parse_fotmob_id_input, reports_dir, save_manual_fotmob_ids, save_settings,

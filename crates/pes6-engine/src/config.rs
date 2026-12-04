@@ -16,6 +16,18 @@ pub enum FormationMode {
     LastMatch,
 }
 
+/// Where new (missing) players are created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum NewPlayerIds {
+    /// Safe slots below 4414 only (empty ones, then duplicate/weakest free agents);
+    /// 4784–4999 only as a last resort. Works with any PES6.exe.
+    #[default]
+    SafeSlots,
+    /// Also the empty slots 4784–4999, right after the empty safe ones (needs PES6.exe
+    /// patched with ml5000; without it those players show stats 1 in Master League).
+    UnusedIds,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateOptions {
     pub save_path: PathBuf,
@@ -33,6 +45,9 @@ pub struct UpdateOptions {
     /// Habitual (most used in the last 5) or the last match.
     #[serde(default)]
     pub formation_mode: FormationMode,
+    /// Where new players are created (safe slots < 4414, or also 4784–4999 with ml5000).
+    #[serde(default)]
+    pub new_player_ids: NewPlayerIds,
     pub preview: bool,
     /// Optional explicit set of PES 6 club indices (`0..140`) to update.
     /// `None` means all matched clubs.
@@ -57,6 +72,7 @@ impl Default for UpdateOptions {
             formations: true,
             lineups: true,
             formation_mode: FormationMode::Usual,
+            new_player_ids: NewPlayerIds::SafeSlots,
             preview: false,
             selected_clubs: None,
             manual_fotmob_ids: HashMap::new(),

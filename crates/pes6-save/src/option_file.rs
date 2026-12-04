@@ -200,6 +200,47 @@ impl OptionFile {
         self.ordered_free_slots(&HashSet::new()).into_iter().collect()
     }
 
+    /// Like [`Self::collect_free_player_slots`]; with `use_unused_ids` (PES6.exe patched with
+    /// ml5000, so ids `4784..=4999` keep their stats in Master League) the empty slots of
+    /// that range come right after the empty slots below 4414, before any free agent is
+    /// overwritten.
+    pub fn collect_free_player_slots_with(
+        &self,
+        use_unused_ids: bool,
+    ) -> std::collections::VecDeque<u16> {
+        let safe = self.ordered_free_slots(&HashSet::new());
+        if !use_unused_ids {
+            return safe.into_iter().collect();
+        }
+        let is_unused_range = |id: u16| (PLAYER_FIRST_UNUSED..=PLAYER_TOTAL_STD).contains(&id);
+        let empty_unused: Vec<u16> = safe
+            .iter()
+            .copied()
+            .filter(|&id| {
+                is_unused_range(id)
+                    && Pes6Player::read(&self.data, id).is_some_and(|p| p.is_unused_slot())
+            })
+            .collect();
+        let mut out: Vec<u16> = Vec::with_capacity(safe.len());
+        let mut inserted = false;
+        for id in safe {
+            if empty_unused.contains(&id) {
+                continue;
+            }
+            let empty_low = id < 4414
+                && Pes6Player::read(&self.data, id).is_some_and(|p| p.is_unused_slot());
+            if !inserted && !empty_low {
+                out.extend(empty_unused.iter().copied());
+                inserted = true;
+            }
+            out.push(id);
+        }
+        if !inserted {
+            out.extend(empty_unused);
+        }
+        out.into_iter().collect()
+    }
+
     /// Free player slots in priority order. In Master League PES 6 only keeps the stats of
     /// players with ids below 4784 (about 45 loops and tables of PES6.exe stop at 4784), so a
     /// player created in `4784..=4999` shows stats 0/1 there. Edited-player ids

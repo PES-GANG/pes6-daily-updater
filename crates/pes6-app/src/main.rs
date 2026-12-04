@@ -55,6 +55,10 @@ enum Commands {
         /// de los últimos 5 partidos)
         #[arg(long)]
         ultimo_partido: bool,
+        /// Crear jugadores nuevos también en los cupos vacíos 4784–4999 (solo con PES6.exe
+        /// parchado con ml5000)
+        #[arg(long)]
+        usar_ids_4784: bool,
     },
     /// Inspeccionar un PES 6 Option File (clubes, jugadores, slots libres)
     Inspect {
@@ -149,6 +153,7 @@ fn main() -> Result<()> {
             fotmob_id,
             max_clubs,
             ultimo_partido,
+            usar_ids_4784,
         }) => {
             let save_path = save
                 .or_else(|| discover_option_files().into_iter().next())
@@ -217,6 +222,11 @@ fn main() -> Result<()> {
                     pes6_engine::FormationMode::LastMatch
                 } else {
                     pes6_engine::FormationMode::Usual
+                },
+                new_player_ids: if usar_ids_4784 {
+                    pes6_engine::NewPlayerIds::UnusedIds
+                } else {
+                    pes6_engine::NewPlayerIds::SafeSlots
                 },
                 ..UpdateOptions::default()
             };
