@@ -55,7 +55,7 @@ async fn live_lineups() {
                     let fits = squad.len() < 3
                         || lineup_consensus::squad_overlap(&found.lineups, &squad) >= 2;
                     println!(
-                        "  Flashscore {}: {} partidos, {} onces ubicados, {} fallidos, calza con el plantel: {fits}",
+                        "  Flashscore {}: {} matches, {} positioned XIs, {} failed, fits the squad: {fits}",
                         team.id,
                         found.matches_checked,
                         found.lineups.len(),
@@ -88,17 +88,17 @@ async fn live_lineups() {
 
         match lineup_consensus::reconcile(&candidates) {
             Some(c) => {
-                println!("  CONSENSO: {}", c.summary());
+                println!("  CONSENSUS: {}", c.summary());
                 if let Some(r) = &c.reference {
                     println!(
-                        "  Once de referencia ({}): {}",
+                        "  Reference XI ({}): {}",
                         r.formation.as_deref().unwrap_or("?"),
                         r.players.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
                     );
                 }
             }
-            None => println!("  CONSENSO: sin alineaciones"),
+            None => println!("  CONSENSUS: no lineups"),
         }
     }
-    assert!(missing.is_empty(), "sin once de Flashscore: {missing:?}");
+    assert!(missing.is_empty(), "no Flashscore XI: {missing:?}");
 }
