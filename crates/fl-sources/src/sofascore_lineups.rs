@@ -106,9 +106,10 @@ pub fn normalize_formation(raw: &str) -> Option<String> {
 }
 
 /// Common abbreviations in PES 6 / short club names, expanded before matching
-/// ("U. Católica" → "universidad catolica", "Atl. Colina" → "atletico colina").
-const ABBREVIATIONS: [(&str, &str); 9] = [
-    ("u", "universidad"),
+/// ("Atl. Colina" → "atletico colina"). A lone "U." is NOT expanded: it is
+/// Universidad ("U. Católica") or Unión ("U. Española" on Flashscore), so it stays
+/// an initial that [`token_eq`] fits to either.
+const ABBREVIATIONS: [(&str, &str); 8] = [
     ("univ", "universidad"),
     ("uni", "universidad"),
     ("atl", "atletico"),
@@ -148,8 +149,9 @@ fn token_eq(a: &str, b: &str) -> bool {
         || (short.len() == 1 && long.len() > 1 && long.starts_with(short))
 }
 
-/// Names to search SofaScore with: as given, plus the expanded form when an
-/// abbreviation changed it (SofaScore's search doesn't know "U. Católica").
+/// Names to search with: as given, the normalized form ("Deportes Recoleta" →
+/// "recoleta"), and for a leading "U." both readings ("universidad catolica",
+/// "union catolica"): the search engines don't know the abbreviations.
 pub fn search_queries(names: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for name in names {
@@ -157,7 +159,13 @@ pub fn search_queries(names: &[&str]) -> Vec<String> {
         if name.is_empty() {
             continue;
         }
-        for q in [name.to_owned(), name_key(name)] {
+        let key = name_key(name);
+        let mut variants = vec![name.to_owned(), key.clone()];
+        if let Some(rest) = key.strip_prefix("u ") {
+            variants.push(format!("universidad {rest}"));
+            variants.push(format!("union {rest}"));
+        }
+        for q in variants {
             if !q.is_empty() && !out.iter().any(|o| fl_text::fold_text(o) == fl_text::fold_text(&q)) {
                 out.push(q);
             }
@@ -691,8 +699,16 @@ mod tests {
         assert_eq!(name_score("U. Católica", "Universidad de Concepción"), 0);
         assert_eq!(name_score("S. Morning", "Santiago Wanderers"), 0);
         assert_eq!(name_score("Everton", "Everton de Viña del Mar"), 65);
-        let q = search_queries(&["U. Católica", "Universidad Católica"]);
-        assert_eq!(q, vec!["U. Católica".to_owned(), "universidad catolica".to_owned()]);
+        // "U." is Universidad or Unión: Flashscore names Unión Española "U. Espanola".
+        assert!(name_score("Unión Española", "U. Espanola") >= 60);
+        assert!(name_score("U. Española", "Unión Española") >= 60);
+        assert_eq!(name_score("U. Católica", "Unión Española"), 0);
+        let q = search_queries(&["U. Católica"]);
+        assert_eq!(
+            q,
+            vec!["U. Católica", "u catolica", "universidad catolica", "union catolica"]
+        );
+        assert_eq!(search_queries(&["Deportes Recoleta"]), vec!["Deportes Recoleta", "recoleta"]);
     }
 
     #[test]

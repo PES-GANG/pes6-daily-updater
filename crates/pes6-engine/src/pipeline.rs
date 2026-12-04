@@ -763,6 +763,8 @@ pub async fn run_update(
         let mut fs_links = crate::flashscore::load_flashscore_teams();
         let mut links_changed = false;
         let fs_cache = cache_dir().join("flashscore_events");
+        // Why Flashscore gave nothing for a club (joined to SofaScore's note below).
+        let mut fs_note: HashMap<usize, &'static str> = HashMap::new();
         let total = scrape.squad_snapshots.len();
         let (mut hits, mut consecutive_failures) = (0usize, 0usize);
         for i in 0..total {
@@ -771,6 +773,9 @@ pub async fn run_update(
                     "Flashscore dejó de responder (bloqueado o sin conexión) tras {hits} club(es): \
                      el resto se votó sin Flashscore."
                 ));
+                for j in i..total {
+                    fs_note.entry(j).or_insert("Flashscore bloqueado en esta corrida");
+                }
                 break;
             }
             let snap = &mut scrape.squad_snapshots[i];
@@ -814,9 +819,13 @@ pub async fn run_update(
                                 }
                                 Err(_) => {
                                     consecutive_failures += 1;
+                                    fs_note.insert(i, "Flashscore no respondió");
                                     break;
                                 }
                             }
+                        }
+                        if all.is_empty() && !fs_note.contains_key(&i) {
+                            fs_note.insert(i, "no encontrado en Flashscore");
                         }
                         all.truncate(3);
                         (all, true)
@@ -837,7 +846,16 @@ pub async fn run_update(
                             fs_links.insert(key.clone(), team.link());
                             links_changed = true;
                         }
-                        if !found.lineups.is_empty() {
+                        if found.lineups.is_empty() {
+                            fs_note.insert(
+                                i,
+                                if found.matches_checked == 0 {
+                                    "Flashscore no muestra partidos terminados"
+                                } else {
+                                    "Flashscore no tiene alineaciones de sus últimos partidos"
+                                },
+                            );
+                        } else {
                             hits += 1;
                             // Flashscore found a lineup SofaScore couldn't: the club's note no
                             // longer explains a missing lineup.
@@ -852,15 +870,22 @@ pub async fn run_update(
                     Err(e) if e == "cancelled" => break,
                     Err(_) => {
                         consecutive_failures += 1;
+                        fs_note.insert(i, "Flashscore no respondió");
                         break;
                     }
                 }
             }
-            if homonym && snap.lineup_candidates.is_empty() {
-                lineup_status.insert(
-                    i,
-                    "Flashscore solo tiene homónimos con otro plantel (pega la URL del club)".to_owned(),
-                );
+            if homonym {
+                fs_note.insert(i, "Flashscore solo tiene homónimos con otro plantel (pega la URL del club)");
+            }
+        }
+        for (i, note) in fs_note {
+            if scrape.squad_snapshots[i].lineup_candidates.is_empty() {
+                let merged = match lineup_status.get(&i) {
+                    Some(prev) => format!("{prev}; {note}"),
+                    None => note.to_owned(),
+                };
+                lineup_status.insert(i, merged);
             }
         }
         if links_changed {
