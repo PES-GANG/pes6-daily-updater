@@ -22,7 +22,6 @@ use pes6_save::{
 use crate::config::{ProgressEvent, RunReport, UpdateOptions};
 use crate::matcher::{ClubMatchKind, PlayerIndex, match_clubs};
 use crate::paths::{cache_dir, catalog_cache_path, create_backup, save_report};
-use crate::providers::{fetch_apifootball_club, fetch_espn_club, load_espn_catalog};
 
 #[derive(Debug, Clone)]
 pub struct FotmobMatchPreview {
@@ -66,7 +65,55 @@ pub fn preview_fotmob_matches(clubs: &[pes6_save::Pes6Club]) -> HashMap<usize, F
 
 pub type ProgressCallback = Arc<dyn Fn(ProgressEvent) + Send + Sync>;
 
-fn emit(cb: &Option<ProgressCallback>, stage: &str, detail: impl Into<String>, current: usize, total: usize) {
+/// Resolve a recent-lineup starter name to a PES 6 player of the club's new squad.
+/// Exact (accent/case-folded) name first; then surname + first initial ("E. Pulgar"),
+/// then a unique surname match — match pages often show shorter names than squad lists.
+fn match_starter_name(name: &str, members: &[(u16, Option<u8>, String)]) -> Option<u16> {
+    let target = fl_text::fold_text(name);
+    if target.is_empty() {
+        return None;
+    }
+    if let Some((pid, _, _)) = members
+        .iter()
+        .find(|(_, _, n)| fl_text::fold_text(n) == target)
+    {
+        return Some(*pid);
+    }
+    let tokens = |s: &str| -> Vec<String> {
+        fl_text::fold_text(s)
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let t = tokens(name);
+    let (Some(first), Some(last)) = (t.first(), t.last()) else {
+        return None;
+    };
+    let initial = first.chars().next();
+    let same_last: Vec<&(u16, Option<u8>, String)> = members
+        .iter()
+        .filter(|(_, _, n)| tokens(n).last() == Some(last))
+        .collect();
+    if t.len() > 1 {
+        let with_initial: Vec<_> = same_last
+            .iter()
+            .filter(|(_, _, n)| tokens(n).first().and_then(|f| f.chars().next()) == initial)
+            .collect();
+        if with_initial.len() == 1 {
+            return Some(with_initial[0].0);
+        }
+    }
+    (same_last.len() == 1).then(|| same_last[0].0)
+}
+
+fn emit(
+    cb: &Option<ProgressCallback>,
+    stage: &str,
+    detail: impl Into<String>,
+    current: usize,
+    total: usize,
+) {
     if let Some(f) = cb {
         f(ProgressEvent {
             stage: stage.to_owned(),
@@ -351,8 +398,12 @@ pub async fn run_update(
         0,
         1,
     );
-    let mut of = OptionFile::load(&options.save_path)
-        .with_context(|| format!("Could not load PES 6 Option File: {}", options.save_path.display()))?;
+    let mut of = OptionFile::load(&options.save_path).with_context(|| {
+        format!(
+            "Could not load PES 6 Option File: {}",
+            options.save_path.display()
+        )
+    })?;
     of.validate()
         .context("The selected PES 6 Option File failed pre-update validation")?;
 
@@ -415,6 +466,29 @@ pub async fn run_update(
     let all_matched_indices: HashSet<usize> =
         all_matched.iter().map(|m| m.pes6_club.index).collect();
 
+    // Sources are fixed (FotMob + Transfermarkt): a selected club found in neither is
+    // reported so the user can link it to Transfermarkt (club or league URL) in the GUI.
+    for c in &clubs {
+        let active = !c.name.trim().is_empty()
+            && !c.name.starts_with("Edited ")
+            && !c.name.starts_with("Team ");
+        let selected = options
+            .selected_clubs
+            .as_ref()
+            .is_none_or(|sel| sel.contains(&c.index));
+        if active
+            && selected
+            && options.selected_clubs.is_some()
+            && !all_matched_indices.contains(&c.index)
+            && !override_indices.contains(&c.index)
+        {
+            report.warnings.push(format!(
+                "{}: sin FotMob ni Transfermarkt — vincúlalo a Transfermarkt para actualizarlo",
+                c.name
+            ));
+        }
+    }
+
     let mut matched = all_matched;
     matched.retain(|m| !override_indices.contains(&m.pes6_club.index));
     if let Some(ref allowed) = options.selected_clubs {
@@ -423,34 +497,6 @@ pub async fn run_update(
     }
     if let Some(limit) = options.max_clubs {
         matched.truncate(limit);
-    }
-
-    // Clubs not matched in FotMob (for #2 API-Football and #3 ESPN ranked fallbacks)
-    let has_fallback = !options.api_football_key.trim().is_empty() || options.enable_espn;
-    let mut unmatched_clubs: Vec<&pes6_save::Pes6Club> = if has_fallback {
-        clubs
-            .iter()
-            .filter(|c| {
-                let active = !c.name.trim().is_empty()
-                    && !c.name.starts_with("Edited ")
-                    && !c.name.starts_with("Team ");
-                if !active
-                    || all_matched_indices.contains(&c.index)
-                    || override_indices.contains(&c.index)
-                {
-                    return false;
-                }
-                match &options.selected_clubs {
-                    Some(allowed) => allowed.contains(&c.index),
-                    None => true,
-                }
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    if let Some(limit) = options.max_clubs {
-        unmatched_clubs.truncate(limit.saturating_sub(matched.len()));
     }
 
     report.matched_clubs = matched.len() + tm_selected.len();
@@ -520,16 +566,18 @@ pub async fn run_update(
                 let synth_id = tm_res.snapshot.team_id_fotmob;
                 club_by_fotmob.insert(synth_id, (club_idx, club_name.clone()));
                 if let Some(cap) = tm_res.captain {
-                    scrape.captain_updates.push(fl_sources::model::CaptainUpdate {
-                        club_name: club_name.clone(),
-                        team_id_fotmob: synth_id,
-                        player_name: cap,
-                        player_id_fotmob: None,
-                        age: 0,
-                        nationality: String::new(),
-                        source: "transfermarkt".to_owned(),
-                        source_url: tm_res.snapshot.source_url.clone(),
-                    });
+                    scrape
+                        .captain_updates
+                        .push(fl_sources::model::CaptainUpdate {
+                            club_name: club_name.clone(),
+                            team_id_fotmob: synth_id,
+                            player_name: cap,
+                            player_id_fotmob: None,
+                            age: 0,
+                            nationality: String::new(),
+                            source: "transfermarkt".to_owned(),
+                            source_url: tm_res.snapshot.source_url.clone(),
+                        });
                 }
                 scrape.squad_snapshots.push(tm_res.snapshot);
                 tm_hits += 1;
@@ -542,66 +590,10 @@ pub async fn run_update(
         }
     }
 
-    // 4b. Ranked fallbacks for unmatched clubs: #2 API-Football (cached 24h) -> #3 ESPN (cached 12h)
-    if !unmatched_clubs.is_empty() {
-        let espn_catalog = if options.enable_espn {
-            emit(
-                &progress,
-                "ESPN (#3)",
-                "Loading ESPN catalog (chi.1, South America & Europe)...",
-                0,
-                1,
-            );
-            load_espn_catalog(&http).await
-        } else {
-            Vec::new()
-        };
-
-        let total_unm = unmatched_clubs.len();
-        let mut fallback_hits = 0usize;
-        for (idx, club) in unmatched_clubs.iter().enumerate() {
-            emit(
-                &progress,
-                "Respaldo (#2 API-Football / #3 ESPN)",
-                format!("Buscando {} ({}/{total_unm})...", club.name, idx + 1),
-                idx + 1,
-                total_unm,
-            );
-            // #2 API-Football (official key, 24h cache, 3-match modal formation)
-            let mut found = if !options.api_football_key.trim().is_empty() {
-                fetch_apifootball_club(
-                    &http,
-                    &options.api_football_key,
-                    &club.name,
-                    club.index,
-                    options.formations,
-                )
-                .await
-            } else {
-                None
-            };
-            // #3 ESPN (keyless, 12h cache)
-            if found.is_none() && options.enable_espn && !espn_catalog.is_empty() {
-                found = fetch_espn_club(&http, &espn_catalog, &club.name, club.index).await;
-            }
-            if let Some((snap, label)) = found {
-                club_by_fotmob.insert(snap.team_id_fotmob, (club.index, club.name.clone()));
-                report.sources_summary.push(format!(
-                    "{label}: {} ({} jugadores)",
-                    club.name,
-                    snap.members.len()
-                ));
-                scrape.squad_snapshots.push(snap);
-                fallback_hits += 1;
-            }
-        }
-        report.matched_clubs += fallback_hits;
-    }
-
     if scrape.squad_snapshots.is_empty() {
-        report.warnings.push(
-            "No selected club returned data from FotMob, API-Football, or ESPN.".to_owned(),
-        );
+        report
+            .warnings
+            .push("No selected club returned data from FotMob or Transfermarkt.".to_owned());
         return Ok(report);
     }
 
@@ -742,7 +734,9 @@ pub async fn run_update(
                             "{} ({pes6_club_name}) [age={}, h={}, nat={}, pos={}]",
                             member.player_name,
                             member.age,
-                            member.height_cm.map_or("-".to_owned(), |h| format!("{h}cm")),
+                            member
+                                .height_cm
+                                .map_or("-".to_owned(), |h| format!("{h}cm")),
                             member.nationality,
                             member.position
                         ));
@@ -913,9 +907,9 @@ pub async fn run_update(
                         .unwrap_or("Free Agent");
                     if of.transfer_player_from(pid, prev_club, club_idx, shirt) {
                         player_clubs.insert(pid, club_idx);
-                        report.transfers_applied.push(format!(
-                            "{display_name}: {from_name} -> {pes6_club_name}"
-                        ));
+                        report
+                            .transfers_applied
+                            .push(format!("{display_name}: {from_name} -> {pes6_club_name}"));
                     } else {
                         report.skipped_items.push(format!(
                             "{display_name} -> {pes6_club_name}: club squad full (32/32)"
@@ -949,29 +943,28 @@ pub async fn run_update(
 
         // Resolve captain ID if available
         let captain_id = if options.captains {
-            captain_by_team.get(&snap.team_id_fotmob).and_then(|cap_name| {
-                let cap_folded = fl_text::fold_text(cap_name);
-                target_member_ids
-                    .iter()
-                    .find(|(_, _, name)| fl_text::fold_text(name) == cap_folded)
-                    .map(|(pid, _, _)| *pid)
-            })
+            captain_by_team
+                .get(&snap.team_id_fotmob)
+                .and_then(|cap_name| {
+                    let cap_folded = fl_text::fold_text(cap_name);
+                    target_member_ids
+                        .iter()
+                        .find(|(_, _, name)| fl_text::fold_text(name) == cap_folded)
+                        .map(|(pid, _, _)| *pid)
+                })
         } else {
             None
         };
 
         // Resolve real starter IDs from FotMob's last lineup (if present)
-        let real_starter_ids: Vec<u16> = snap
-            .last_starters
-            .iter()
-            .filter_map(|sname| {
-                let sf = fl_text::fold_text(sname);
-                target_member_ids
-                    .iter()
-                    .find(|(_, _, name)| fl_text::fold_text(name) == sf)
-                    .map(|(pid, _, _)| *pid)
-            })
-            .collect();
+        let mut real_starter_ids: Vec<u16> = Vec::new();
+        for sname in &snap.last_starters {
+            if let Some(pid) = match_starter_name(sname, &target_member_ids) {
+                if !real_starter_ids.contains(&pid) {
+                    real_starter_ids.push(pid);
+                }
+            }
+        }
 
         // Optimize Starting XI + bench (using real starter hints + 2-opt positional refinement)
         if options.lineups {
@@ -1006,20 +999,18 @@ pub async fn run_update(
             }
         } else if snap.source_url.contains("fotmob.com") {
             "FotMob".to_owned()
-        } else if snap.source_url.contains("api-sports.io") {
-            "API-Football".to_owned()
-        } else if snap.source_url.contains("espn.com") {
-            "ESPN".to_owned()
         } else {
             snap.source_url.clone()
         };
-        report.club_previews.push(crate::config::ClubPreviewSnapshot {
-            club_index: club_idx,
-            club_name: pes6_club_name.clone(),
-            formation: snap.formation.clone(),
-            source: source_label,
-            slots: of.club_lineup_preview(club_idx),
-        });
+        report
+            .club_previews
+            .push(crate::config::ClubPreviewSnapshot {
+                club_index: club_idx,
+                club_name: pes6_club_name.clone(),
+                formation: snap.formation.clone(),
+                source: source_label,
+                slots: of.club_lineup_preview(club_idx),
+            });
     }
 
     // If the user previewed a single club that had no live data source, still return its current PES 6 state
@@ -1032,24 +1023,38 @@ pub async fn run_update(
             .get(cid)
             .map(|c| c.name.clone())
             .unwrap_or_else(|| format!("Club #{cid}"));
-        report.club_previews.push(crate::config::ClubPreviewSnapshot {
-            club_index: cid,
-            club_name: cname,
-            formation: None,
-            source: "Sin cambios (sin fuente en vivo)".to_owned(),
-            slots: of.club_lineup_preview(cid),
-        });
+        report
+            .club_previews
+            .push(crate::config::ClubPreviewSnapshot {
+                club_index: cid,
+                club_name: cname,
+                formation: None,
+                source: "Sin cambios (sin fuente en vivo)".to_owned(),
+                slots: of.club_lineup_preview(cid),
+            });
     }
 
     // 6. Post-update validation & save
-    emit(&progress, "Validating", "Checking Option File integrity...", 0, 1);
+    emit(
+        &progress,
+        "Validating",
+        "Checking Option File integrity...",
+        0,
+        1,
+    );
     of.validate()
         .context("Post-update validation failed; nothing was written")?;
 
     if !options.preview {
-        emit(&progress, "Saving", "Creating backup and writing Option File...", 0, 1);
-        let backup = create_backup(&options.save_path)
-            .context("Failed to create backup before saving")?;
+        emit(
+            &progress,
+            "Saving",
+            "Creating backup and writing Option File...",
+            0,
+            1,
+        );
+        let backup =
+            create_backup(&options.save_path).context("Failed to create backup before saving")?;
         report.backup_path = Some(backup);
         of.save(&options.save_path)
             .context("Failed to write updated Option File")?;
@@ -1062,4 +1067,26 @@ pub async fn run_update(
 
     emit(&progress, "Done", "Update complete!", 1, 1);
     Ok(report)
+}
+
+#[cfg(test)]
+mod starter_name_tests {
+    use super::match_starter_name;
+
+    #[test]
+    fn starter_names_match_exact_initial_and_unique_surname() {
+        let squad = vec![
+            (10u16, None, "Arturo Vidal".to_owned()),
+            (11, None, "Erick Pulgar".to_owned()),
+            (12, None, "Javier Correa".to_owned()),
+            (13, None, "Maximiliano Correa".to_owned()),
+        ];
+        assert_eq!(match_starter_name("Arturo Vidal", &squad), Some(10));
+        assert_eq!(match_starter_name("Árturo VIDAL", &squad), Some(10));
+        assert_eq!(match_starter_name("E. Pulgar", &squad), Some(11));
+        assert_eq!(match_starter_name("Pulgar", &squad), Some(11));
+        assert_eq!(match_starter_name("J. Correa", &squad), Some(12));
+        assert_eq!(match_starter_name("Correa", &squad), None); // ambiguo
+        assert_eq!(match_starter_name("Nadie", &squad), None);
+    }
 }

@@ -25,10 +25,6 @@ pub struct UpdateOptions {
     pub selected_clubs: Option<Vec<usize>>,
     /// Optional per-club manual FotMob team IDs (`pes6_club_index -> fotmob_id`).
     pub manual_fotmob_ids: HashMap<usize, i64>,
-    /// Optional official API-Football key (`v3.football.api-sports.io`) used as #2 fallback (24h cache).
-    pub api_football_key: String,
-    /// Enable ESPN keyless API (`site.api.espn.com`) as #3 fallback (12h cache).
-    pub enable_espn: bool,
     /// Optional limit on number of clubs to process (None = all matched clubs).
     pub max_clubs: Option<usize>,
 }
@@ -49,8 +45,6 @@ impl Default for UpdateOptions {
             preview: false,
             selected_clubs: None,
             manual_fotmob_ids: HashMap::new(),
-            api_football_key: String::new(),
-            enable_espn: true,
             max_clubs: None,
         }
     }
@@ -171,14 +165,20 @@ impl RunReport {
         }
 
         if !self.transfers_applied.is_empty() {
-            out.push_str(&format!("=== TRANSFERS ({}) ===\n", self.transfers_applied.len()));
+            out.push_str(&format!(
+                "=== TRANSFERS ({}) ===\n",
+                self.transfers_applied.len()
+            ));
             for line in &self.transfers_applied {
                 out.push_str(&format!("  + {line}\n"));
             }
             out.push('\n');
         }
         if !self.players_created.is_empty() {
-            out.push_str(&format!("=== NEW PLAYERS CREATED ({}) ===\n", self.players_created.len()));
+            out.push_str(&format!(
+                "=== NEW PLAYERS CREATED ({}) ===\n",
+                self.players_created.len()
+            ));
             for line in &self.players_created {
                 out.push_str(&format!("  * {line}\n"));
             }
@@ -195,21 +195,30 @@ impl RunReport {
             out.push('\n');
         }
         if !self.players_updated.is_empty() {
-            out.push_str(&format!("=== PLAYER DATA UPDATED ({}) ===\n", self.players_updated.len()));
+            out.push_str(&format!(
+                "=== PLAYER DATA UPDATED ({}) ===\n",
+                self.players_updated.len()
+            ));
             for line in &self.players_updated {
                 out.push_str(&format!("  ~ {line}\n"));
             }
             out.push('\n');
         }
         if !self.formations_updated.is_empty() {
-            out.push_str(&format!("=== FORMATIONS ({}) ===\n", self.formations_updated.len()));
+            out.push_str(&format!(
+                "=== FORMATIONS ({}) ===\n",
+                self.formations_updated.len()
+            ));
             for line in &self.formations_updated {
                 out.push_str(&format!("  # {line}\n"));
             }
             out.push('\n');
         }
         if !self.captains_updated.is_empty() {
-            out.push_str(&format!("=== CAPTAINS ({}) ===\n", self.captains_updated.len()));
+            out.push_str(&format!(
+                "=== CAPTAINS ({}) ===\n",
+                self.captains_updated.len()
+            ));
             for line in &self.captains_updated {
                 out.push_str(&format!("  C {line}\n"));
             }

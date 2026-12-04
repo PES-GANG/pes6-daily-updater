@@ -10,7 +10,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use pes6_engine::{
-    ProgressEvent, UpdateOptions, discover_option_files, load_manual_fotmob_ids, load_settings,
+    ProgressEvent, UpdateOptions, discover_option_files, load_manual_fotmob_ids,
     parse_fotmob_id_input, preview_fotmob_matches,
 };
 use pes6_save::OptionFile;
@@ -48,12 +48,6 @@ enum Commands {
         /// IDs manuales de FotMob por club (ej: "Provincial Ovalle=123456,Colo-Colo=7815")
         #[arg(long)]
         fotmob_id: Option<String>,
-        /// API Key opcional de API-Football (respaldo #2, caché 24h)
-        #[arg(long)]
-        api_football_key: Option<String>,
-        /// Desactivar respaldo #3 de ESPN
-        #[arg(long)]
-        no_espn: bool,
         /// Limitar cantidad de clubes a procesar (útil para pruebas rápidas)
         #[arg(long)]
         max_clubs: Option<usize>,
@@ -149,13 +143,13 @@ fn main() -> Result<()> {
             no_stats,
             clubs,
             fotmob_id,
-            api_football_key,
-            no_espn,
             max_clubs,
         }) => {
             let save_path = save
                 .or_else(|| discover_option_files().into_iter().next())
-                .ok_or_else(|| anyhow::anyhow!("No se encontró KONAMI-WIN32PES6OPT; usa --save <ruta>"))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!("No se encontró KONAMI-WIN32PES6OPT; usa --save <ruta>")
+                })?;
 
             let of = OptionFile::load(&save_path)?;
             let of_clubs = of.clubs();
@@ -206,7 +200,6 @@ fn main() -> Result<()> {
                 None
             };
 
-            let saved_settings = load_settings();
             let opts = UpdateOptions {
                 save_path,
                 preview,
@@ -214,8 +207,6 @@ fn main() -> Result<()> {
                 update_stats: !no_stats,
                 selected_clubs,
                 manual_fotmob_ids,
-                api_football_key: api_football_key.unwrap_or(saved_settings.api_football_key),
-                enable_espn: !no_espn && saved_settings.enable_espn,
                 max_clubs,
                 ..UpdateOptions::default()
             };

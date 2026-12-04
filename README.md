@@ -24,8 +24,8 @@ Thanks also to **Compulsion** (*PESFan Editor*) and **PeterC10** (*COFPES-OF-Edi
 ## Features
 - **League & Club Selector:** update all clubs or select specific teams/leagues from the GUI or via `--clubs`.
 - **Transfers & Squads:** signings, loans, returns, and departures respecting PES 6's 32-player club squad limit.
-- **Multi-Source Cross-Checking:** uses **FotMob** as primary source (with automatic SSR `__NEXT_DATA__` parsing) and **Transfermarkt** (17-factor OVR model), cross-checking against **Wikipedia, Sortitoutsi, BeSoccer, Sofascore, and Soccerway**, plus **API-Football** and **ESPN** fallbacks.
-- **5-Match Tactics & Starting XI:** analyzes the last **5 finished matches** on both FotMob and Transfermarkt to extract each club's **modal formation** and **most frequent starters** (avoiding one-off cup rotation distortion).
+- **Fixed Data Sources (no selector):** **FotMob** for every matched club (automatic SSR `__NEXT_DATA__` parsing) + **Transfermarkt** (17-factor OVR model) for clubs/leagues linked in the GUI, cross-checked against Wikipedia, Sortitoutsi, BeSoccer, Sofascore and Soccerway.
+- **5-Match Tactics & Starting XI:** reads each of the last **5 finished matches** individually (FotMob `/match/<id>`, Transfermarkt match reports by club ID) to get the club's **modal formation** and its **most frequent starters**; real starters are always placed in the XI. Any `D-M-…-F` formation (`4-4-1-1`, `3-4-2-1`, `4-1-3-2`, `5-2-1-2`…) is converted to PES 6 positions.
 - **Automatic Missing Player Creation:** creates missing real-world players in free Option File slots (without touching national teams or other clubs) with realistic stats scaled by country, division tier, and minutes played.
 - **Shirt Numbers, Captains & Formations:** real shirt numbers (`1..99`), captains, and tactical formations (`4-3-3`, `4-2-3-1`, `4-4-2`, `4-1-4-1`, `3-5-2`, `3-4-3`, `5-3-2`, etc.) with 2-opt Starting XI + bench optimization.
 

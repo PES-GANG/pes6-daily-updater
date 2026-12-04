@@ -7,7 +7,9 @@ use chrono::Local;
 pub fn app_data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("AppData\\Local")))
+        .or_else(|| {
+            std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("AppData\\Local"))
+        })
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("PES6DailyEdit")
 }
@@ -37,25 +39,16 @@ pub fn settings_path() -> PathBuf {
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct AppSettings {
-    #[serde(default)]
-    pub api_football_key: String,
-    #[serde(default = "default_true")]
-    pub enable_espn: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
+/// Persisted app settings. Data sources are fixed (FotMob + Transfermarkt), so there is
+/// nothing to choose anymore; old `api_football_key` / `enable_espn` keys in an existing
+/// `settings.json` are ignored on load.
+pub struct AppSettings {}
 
 pub fn load_settings() -> AppSettings {
     std::fs::read_to_string(settings_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(AppSettings {
-            api_football_key: String::new(),
-            enable_espn: true,
-        })
+        .unwrap_or_default()
 }
 
 pub fn save_settings(settings: &AppSettings) {

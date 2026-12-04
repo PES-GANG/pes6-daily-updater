@@ -77,7 +77,7 @@ pub fn save_transfermarkt_clubs(map: &HashMap<String, TransfermarktClubRef>) {
 fn tm_cache_path(verein_id: i64) -> PathBuf {
     cache_dir()
         .join("transfermarkt")
-        .join(format!("tm_v6_{verein_id}.json"))
+        .join(format!("tm_v7_{verein_id}.json"))
 }
 
 fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<TransfermarktClubResult> {
@@ -104,7 +104,9 @@ fn map_tm_position(raw: &str) -> (&'static str, Option<&'static str>) {
     let p = raw.trim().to_ascii_lowercase();
     if p.contains("goalkeeper") || p.contains("portero") {
         ("GK", Some("GK"))
-    } else if p.contains("centre-back") || p.contains("center-back") || p.contains("defensa central")
+    } else if p.contains("centre-back")
+        || p.contains("center-back")
+        || p.contains("defensa central")
     {
         ("DEF", Some("CB"))
     } else if p.contains("left-back") || p.contains("lateral izquierdo") {
@@ -121,9 +123,7 @@ fn map_tm_position(raw: &str) -> (&'static str, Option<&'static str>) {
         ("MID", Some("LM"))
     } else if p.contains("right midfield") || p.contains("interior derecho") {
         ("MID", Some("RM"))
-    } else if p.contains("central midfield")
-        || p.contains("midfield")
-        || p.contains("mediocentro")
+    } else if p.contains("central midfield") || p.contains("midfield") || p.contains("mediocentro")
     {
         ("MID", Some("CM"))
     } else if p.contains("left winger") || p.contains("extremo izquierdo") {
@@ -230,12 +230,13 @@ fn parse_tm_club_context(html_str: &str) -> (String, u8, Option<u8>, i64) {
         .and_then(|re| re.captures(&header_text))
         .and_then(|c| c.get(1)?.as_str().parse::<u8>().ok());
 
-    let mv_text =
-        Selector::parse("a.data-header__market-value-wrapper, div.data-header__market-value-wrapper")
-            .ok()
-            .and_then(|sel| doc.select(&sel).next())
-            .map(|el| el.text().collect::<String>())
-            .unwrap_or_default();
+    let mv_text = Selector::parse(
+        "a.data-header__market-value-wrapper, div.data-header__market-value-wrapper",
+    )
+    .ok()
+    .and_then(|sel| doc.select(&sel).next())
+    .map(|el| el.text().collect::<String>())
+    .unwrap_or_default();
     let total_mv_eur = parse_eur_value(&mv_text);
 
     (country, tier, table_pos, total_mv_eur)
@@ -264,9 +265,8 @@ fn parse_eur_value(raw: &str) -> i64 {
         return 0;
     };
 
-    let re = match Regex::new(
-        r"(?i)(\d+(?:[.,]\d+)?)\s*(bn|mill\.?|mio\.?|m|th\.?|tsd\.?|mil|k)?",
-    ) {
+    let re = match Regex::new(r"(?i)(\d+(?:[.,]\d+)?)\s*(bn|mill\.?|mio\.?|m|th\.?|tsd\.?|mil|k)?")
+    {
         Ok(r) => r,
         Err(_) => return 0,
     };
@@ -354,7 +354,9 @@ fn parse_kader_plus_html(html_str: &str) -> HashMap<String, KaderExtra> {
     let Ok(td_sel) = Selector::parse("td") else {
         return map;
     };
-    let Ok(cap_sel) = Selector::parse("span.kapitaenicon-table, span[title*=\"Captain\"], span[title*=\"Capit\"]") else {
+    let Ok(cap_sel) = Selector::parse(
+        "span.kapitaenicon-table, span[title*=\"Captain\"], span[title*=\"Capit\"]",
+    ) else {
         return map;
     };
 
@@ -564,31 +566,29 @@ fn parse_fixtures_summary_html(html_str: &str) -> FixturesSummary {
 /// Extract a club's formation and starting XI Transfermarkt player IDs from a
 /// Transfermarkt match report page (`/spielbericht/index/spielbericht/<id>`).
 fn parse_tm_match_report_lineup(html_str: &str, verein_id: &str) -> (Option<String>, Vec<String>) {
-    let verein_marker = format!("/verein/{verein_id}");
     let form_re = Regex::new(r"^\s*([345]-[1-5]-[1-5](?:-[1-3])?)\b").expect("static regex");
     let player_re =
         Regex::new(r#"<span class="formation-number-name"[^>]*>\s*<a[^>]*href="([^"]*)"#)
             .expect("static regex");
+    let verein_re = Regex::new(r"/verein/(\d+)").expect("static regex");
 
-    let mut parts = html_str.split("Starting Line-up:");
-    let Some(mut prev) = parts.next() else {
-        return (None, Vec::new());
-    };
-    for chunk in parts {
-        let header_window_start = prev
-            .len()
-            .saturating_sub(2500)
-            .max(0);
-        let mut safe_start = header_window_start;
-        while safe_start < prev.len() && !prev.is_char_boundary(safe_start) {
-            safe_start += 1;
-        }
-        let header = &prev[safe_start..];
-        let is_target_team = header.contains(&verein_marker);
-        prev = chunk;
-        if !is_target_team {
+    // Each team's lineup box is "<team header link .../verein/<id>...> Starting Line-up: <form>".
+    // The page header above the first box links BOTH clubs, so "does the text before it
+    // mention our club" picks the home box for away matches (opponent's XI and formation).
+    // Use the club linked *closest* before each "Starting Line-up:" instead.
+    let marker = "Starting Line-up:";
+    let positions: Vec<usize> = html_str.match_indices(marker).map(|(i, _)| i).collect();
+    for (n, &pos) in positions.iter().enumerate() {
+        let before = &html_str[..pos];
+        let owner = verein_re
+            .captures_iter(before)
+            .last()
+            .map(|c| c[1].to_owned());
+        if owner.as_deref() != Some(verein_id) {
             continue;
         }
+        let chunk_end = positions.get(n + 1).copied().unwrap_or(html_str.len());
+        let chunk = &html_str[pos + marker.len()..chunk_end];
         let formation = form_re.captures(chunk).map(|c| c[1].to_owned());
         let pitch_end = chunk.find("Substitutes").unwrap_or(chunk.len());
         let pitch = &chunk[..pitch_end];
@@ -641,25 +641,67 @@ fn build_full_tm_squad(
 
     let doc = Html::parse_document(stats_html);
     let Ok(row_sel) = Selector::parse("table.items > tbody > tr") else {
-        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
+        return (
+            Vec::new(),
+            Vec::new(),
+            None,
+            context_label,
+            club_base_ovr as u8,
+        );
     };
     let Ok(num_sel) = Selector::parse("div.rn_nummer") else {
-        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
+        return (
+            Vec::new(),
+            Vec::new(),
+            None,
+            context_label,
+            club_base_ovr as u8,
+        );
     };
     let Ok(name_desktop_sel) = Selector::parse("td.hauptlink span.hide-for-small a") else {
-        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
+        return (
+            Vec::new(),
+            Vec::new(),
+            None,
+            context_label,
+            club_base_ovr as u8,
+        );
     };
     let Ok(name_fallback_sel) = Selector::parse("td.hauptlink a") else {
-        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
+        return (
+            Vec::new(),
+            Vec::new(),
+            None,
+            context_label,
+            club_base_ovr as u8,
+        );
     };
     let Ok(inline_tr_sel) = Selector::parse("table.inline-table tr") else {
-        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
+        return (
+            Vec::new(),
+            Vec::new(),
+            None,
+            context_label,
+            club_base_ovr as u8,
+        );
     };
     let Ok(flag_sel) = Selector::parse("img.flaggenrahmen") else {
-        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
+        return (
+            Vec::new(),
+            Vec::new(),
+            None,
+            context_label,
+            club_base_ovr as u8,
+        );
     };
     let Ok(td_sel) = Selector::parse("td") else {
-        return (Vec::new(), Vec::new(), None, context_label, club_base_ovr as u8);
+        return (
+            Vec::new(),
+            Vec::new(),
+            None,
+            context_label,
+            club_base_ovr as u8,
+        );
     };
 
     let mut rows: Vec<RawPlayerRow> = Vec::new();
@@ -726,34 +768,44 @@ fn build_full_tm_squad(
         // In /plus/1 there are 15 direct <td>s:
         // 0=#, 1=Player, 2=Age, 3=Nat, 4=InSquad, 5=Apps, 6=Goals, 7=Assists,
         // 8=Yellow, 9=2ndYellow, 10=Red, 11=SubsOn, 12=SubsOff, 13=PPG, 14=Minutes
-        let (in_squad, appearances, goals, assists, ycards, rcards, subs_on, subs_off, ppg, minutes) =
-            if direct_tds.len() >= 15 {
-                let y1 = parse_u32_cell(&direct_tds[8]);
-                let y2 = parse_u32_cell(&direct_tds[9]);
-                let red = parse_u32_cell(&direct_tds[10]);
-                (
-                    parse_u32_cell(&direct_tds[4]),
-                    parse_u32_cell(&direct_tds[5]),
-                    parse_u32_cell(&direct_tds[6]),
-                    parse_u32_cell(&direct_tds[7]),
-                    y1 + y2,
-                    red + y2,
-                    parse_u32_cell(&direct_tds[11]),
-                    parse_u32_cell(&direct_tds[12]),
-                    parse_f64_cell(&direct_tds[13]),
-                    parse_u32_cell(&direct_tds[14]),
-                )
-            } else {
-                // Fallback if standard non-plus table
-                let mins = row
-                    .select(&td_sel)
-                    .filter(|td| td.value().classes().any(|c| c == "rechts"))
-                    .map(|td| td.text().collect::<String>())
-                    .find(|t| t.contains('\''))
-                    .map(|t| parse_u32_cell(&t))
-                    .unwrap_or(0);
-                (0, 0, 0, 0, 0, 0, 0, 0, None, mins)
-            };
+        let (
+            in_squad,
+            appearances,
+            goals,
+            assists,
+            ycards,
+            rcards,
+            subs_on,
+            subs_off,
+            ppg,
+            minutes,
+        ) = if direct_tds.len() >= 15 {
+            let y1 = parse_u32_cell(&direct_tds[8]);
+            let y2 = parse_u32_cell(&direct_tds[9]);
+            let red = parse_u32_cell(&direct_tds[10]);
+            (
+                parse_u32_cell(&direct_tds[4]),
+                parse_u32_cell(&direct_tds[5]),
+                parse_u32_cell(&direct_tds[6]),
+                parse_u32_cell(&direct_tds[7]),
+                y1 + y2,
+                red + y2,
+                parse_u32_cell(&direct_tds[11]),
+                parse_u32_cell(&direct_tds[12]),
+                parse_f64_cell(&direct_tds[13]),
+                parse_u32_cell(&direct_tds[14]),
+            )
+        } else {
+            // Fallback if standard non-plus table
+            let mins = row
+                .select(&td_sel)
+                .filter(|td| td.value().classes().any(|c| c == "rechts"))
+                .map(|td| td.text().collect::<String>())
+                .find(|t| t.contains('\''))
+                .map(|t| parse_u32_cell(&t))
+                .unwrap_or(0);
+            (0, 0, 0, 0, 0, 0, 0, 0, None, mins)
+        };
 
         let kader = kader_map.get(&fold);
         let height_cm = kader.and_then(|k| k.height_cm);
@@ -863,19 +915,13 @@ fn build_full_tm_squad(
     };
 
     // 3. Detect official captain (`kapitaenicon`) or fallback to longest-tenured high-minutes starter
-    let captain_idx = rows
-        .iter()
-        .position(|r| r.is_captain_icon)
-        .or_else(|| {
-            starter_indices
-                .iter()
-                .copied()
-                .min_by_key(|&i| {
-                    let yr = rows[i].joined_year.unwrap_or(2026);
-                    let mins_inv = u32::MAX.saturating_sub(rows[i].minutes);
-                    (yr, mins_inv)
-                })
-        });
+    let captain_idx = rows.iter().position(|r| r.is_captain_icon).or_else(|| {
+        starter_indices.iter().copied().min_by_key(|&i| {
+            let yr = rows[i].joined_year.unwrap_or(2026);
+            let mins_inv = u32::MAX.saturating_sub(rows[i].minutes);
+            (yr, mins_inv)
+        })
+    });
     let captain_name = captain_idx.map(|i| rows[i].member.player_name.clone());
 
     // Team GF/PJ & GC/PJ collective modifiers
@@ -889,7 +935,10 @@ fn build_full_tm_squad(
         let is_starter = starter_indices.contains(&idx);
         let is_gk = m.position == "GK";
         let is_def = matches!(m.position.as_str(), "CB" | "LB" | "RB" | "DEF");
-        let is_fwd = matches!(m.position.as_str(), "ST" | "CF" | "SS" | "LW" | "RW" | "FWD");
+        let is_fwd = matches!(
+            m.position.as_str(),
+            "ST" | "CF" | "SS" | "LW" | "RW" | "FWD"
+        );
 
         // Minutes & starter role
         if is_starter {
@@ -1040,7 +1089,13 @@ fn build_full_tm_squad(
     }
 
     let members = rows.into_iter().map(|r| r.member).collect();
-    (members, starters, captain_name, context_label, club_base_ovr as u8)
+    (
+        members,
+        starters,
+        captain_name,
+        context_label,
+        club_base_ovr as u8,
+    )
 }
 
 /// Fetch a Transfermarkt club's complete 17-factor profile (stats/plus/1 + kader/plus/1 +
@@ -1224,12 +1279,7 @@ pub async fn fetch_transfermarkt_league_clubs(
             continue;
         };
         let slug = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
-        let Ok(verein_id) = caps
-            .get(2)
-            .map(|m| m.as_str())
-            .unwrap_or("")
-            .parse::<i64>()
-        else {
+        let Ok(verein_id) = caps.get(2).map(|m| m.as_str()).unwrap_or("").parse::<i64>() else {
             continue;
         };
         let name = a.text().collect::<String>().trim().to_owned();
@@ -1341,6 +1391,33 @@ mod tests {
                 "https://www.transfermarkt.com/spielbericht/index/spielbericht/104",
             ]
         );
+    }
+
+    #[test]
+    fn parse_match_report_lineup_away_team_ignores_page_header_links() {
+        // Match header links both clubs right above the HOME lineup box: the away club
+        // (985) must still get its own box, not the home team's XI/formation.
+        let html = r#"
+        <div class="sb-team"><a href="/home/startseite/verein/3008">Home FC</a></div>
+        <div class="sb-team"><a href="/target/startseite/verein/985">Target FC</a></div>
+        <div class="box">
+            <a href="/home/startseite/verein/3008">Home FC</a>
+            <div>Starting Line-up: 5-4-1</div>
+            <span class="formation-number-name"><a href="/h/profil/spieler/111">H</a></span>
+            <div>Substitutes</div>
+        </div>
+        <div class="box">
+            <a href="/target/startseite/verein/985">Target FC</a>
+            <div>Starting Line-up: 3-4-2-1</div>
+            <span class="formation-number-name"><a href="/t/profil/spieler/201">T</a></span>
+            <div>Substitutes</div>
+        </div>"#;
+        let (form, starters) = parse_tm_match_report_lineup(html, "985");
+        assert_eq!(form.as_deref(), Some("3-4-2-1"));
+        assert_eq!(starters, vec!["201".to_owned()]);
+        let (home_form, home_starters) = parse_tm_match_report_lineup(html, "3008");
+        assert_eq!(home_form.as_deref(), Some("5-4-1"));
+        assert_eq!(home_starters, vec!["111".to_owned()]);
     }
 
     #[test]

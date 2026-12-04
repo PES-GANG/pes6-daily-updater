@@ -16,7 +16,9 @@ use sha2::{Digest, Sha256};
 use crate::dates::{format_utc_iso, parse_strict_iso_datetime};
 use crate::http::Response;
 
-const CACHE_VERSION: i64 = 3;
+/// v4: match lineups are keyed by `https://www.fotmob.com/match/<id>` (v3 keyed them
+/// by the fragment-less pairing URL, so repeated or stale fixtures were reused).
+const CACHE_VERSION: i64 = 4;
 
 /// Team payloads fetched more recently than this are reused without a
 /// request (shorter than the daily cadence, so every daily run revalidates).
@@ -139,7 +141,13 @@ impl TeamPayloadCache {
                             .collect()
                     })
                     .unwrap_or_default();
-                lineups.insert(k.clone(), FormationEntry { formation, starters });
+                lineups.insert(
+                    k.clone(),
+                    FormationEntry {
+                        formation,
+                        starters,
+                    },
+                );
             }
         }
         Some(Entry {
@@ -208,7 +216,9 @@ impl TeamPayloadCache {
         let payload = Arc::new(payload);
         // Loads any stored entry first so its lineups survive the update.
         let lineups = self
-            .with_entry(team_id, |entry, _| entry.map(|e| std::mem::take(&mut e.lineups)))
+            .with_entry(team_id, |entry, _| {
+                entry.map(|e| std::mem::take(&mut e.lineups))
+            })
             .unwrap_or_default();
         let header = |name: &str| response.header(name).unwrap_or_default().to_owned();
         let mut state = self.lock();

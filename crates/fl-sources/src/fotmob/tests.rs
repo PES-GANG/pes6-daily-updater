@@ -569,7 +569,7 @@ fn latest_match_page_uses_newest_finished_team_result() {
     assert_eq!(
         latest_team_match_page(&payload, 42),
         Some((
-            "https://www.fotmob.com/matches/new-match/new".to_owned(),
+            "https://www.fotmob.com/match/200".to_owned(),
             Some("Example FC".to_owned())
         ))
     );
@@ -624,11 +624,11 @@ fn recent_team_match_pages_supports_overview_array_team_form() {
         pages,
         vec![
             (
-                "https://www.fotmob.com/matches/c-vs-a/124".to_owned(),
+                "https://www.fotmob.com/match/9002".to_owned(),
                 Some("Club 42".to_owned())
             ),
             (
-                "https://www.fotmob.com/matches/a-vs-b/123".to_owned(),
+                "https://www.fotmob.com/match/9001".to_owned(),
                 Some("Club 42".to_owned())
             ),
         ]
