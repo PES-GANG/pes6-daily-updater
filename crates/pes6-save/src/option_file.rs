@@ -360,6 +360,11 @@ impl OptionFile {
         update_player_bio(&mut self.data, id, upd)
     }
 
+    /// Rebuild a player's abilities for `target_overall` (see [`rebalance_player_abilities`]).
+    pub fn rebalance_player_abilities(&mut self, id: u16, target_overall: u8) -> bool {
+        crate::player::rebalance_player_abilities(&mut self.data, id, target_overall)
+    }
+
     /// Gently adjust an existing player's PES 6 stats from live performance data.
     pub fn adjust_player_stats(&mut self, id: u16, adj: &StatsAdjustment) -> bool {
         adjust_player_stats(&mut self.data, id, adj)

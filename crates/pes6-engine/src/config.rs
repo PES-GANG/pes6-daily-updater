@@ -37,6 +37,10 @@ pub struct UpdateOptions {
     /// Force full stat recalibration to the club's current division/country tier (bypasses ±2 cap).
     #[serde(default)]
     pub recalc_stats_by_division: bool,
+    /// Rebuild every updated player's 26 abilities from the position template at his target
+    /// level (keeping only ±4 of his own strengths), then apply the live bonuses once.
+    #[serde(default)]
+    pub rebalance_stats: bool,
     pub create_missing_players: bool,
     pub shirt_numbers: bool,
     pub captains: bool,
@@ -66,6 +70,7 @@ impl Default for UpdateOptions {
             player_data: true,
             update_stats: true,
             recalc_stats_by_division: false,
+            rebalance_stats: false,
             create_missing_players: true,
             shirt_numbers: true,
             captains: true,

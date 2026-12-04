@@ -1090,6 +1090,14 @@ impl eframe::App for Pes6App {
                         .on_hover_text(
                             "Adjusts directly to the real level of the current division/country without the ±2 per-pass cap (ideal if a club was relegated or replaced).",
                         );
+                        ui.add_space(12.0);
+                        ui.checkbox(
+                            &mut self.options.rebalance_stats,
+                            "Rebalancear stats (rehacer desde cero)",
+                        )
+                        .on_hover_text(
+                            "Rehace las 26 habilidades de cada jugador actualizado según su posición y el nivel real de su liga, conservando solo ±4 de sus puntos fuertes y débiles, y aplica los bonus una vez. Úsalo una vez por liga (selecciona todos sus clubes) para dejarla pareja o limpiar stats infladas. No hace falta dejarlo marcado.",
+                        );
                     });
 
                     if !self.full_update {

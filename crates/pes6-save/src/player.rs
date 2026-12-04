@@ -702,14 +702,22 @@ pub fn initialize_new_player(data: &mut [u8], id: u16, spec: &NewPlayerSpec) -> 
     set_stat(data, id, fields::WFF, 4); // 5/8
     set_stat(data, id, fields::INJURY, 2); // A
 
+    write_calibrated_template(data, id, spec.reg_pos, spec.target_overall);
+    set_stat(data, id, fields::ABILITY_EDITED, 1);
+    true
+}
+
+/// Position-appropriate PES 6 abilities for a player of `target_overall` (the profile new
+/// players are created with, and the reference shape for [`rebalance_player_abilities`]).
+pub fn ability_template(reg_pos: Pes6Position, target_overall: u8) -> [(StatField, u16); 26] {
     // Synthesize realistic position-appropriate PES 6 abilities scaled around `target_overall`
-    let base_ov = i32::from(spec.target_overall.clamp(55, 92));
+    let base_ov = i32::from(target_overall.clamp(55, 92));
     let clamp = |delta: i32| (base_ov + delta).clamp(40, 96) as u16;
 
     let (
         att, def, bal, sta, spd, acc, rsp, agi, da, ds, spa, sps, lpa, lps, sha, shp, sht, fk,
         swv, hed, jmp, tec, agg, men, gks, tmw,
-    ) = match spec.reg_pos {
+    ) = match reg_pos {
         Pes6Position::Gk => (
             35,
             clamp(4),
@@ -936,7 +944,7 @@ pub fn initialize_new_player(data: &mut [u8], id: u16, spec: &NewPlayerSpec) -> 
         ),
     };
 
-    let pairs = [
+    [
         (fields::ATTACK, att),
         (fields::DEFENCE, def),
         (fields::BALANCE, bal),
@@ -963,13 +971,90 @@ pub fn initialize_new_player(data: &mut [u8], id: u16, spec: &NewPlayerSpec) -> 
         (fields::MENTALITY, men),
         (fields::GK_SKILLS, gks),
         (fields::TEAMWORK, tmw),
-    ];
-    for (f, v) in pairs {
+    ]
+}
+
+/// Write the position template so the player's computed OVR really is `target_overall`.
+/// The raw template overshoots by 3-5 points (a "66" came out 70-71), which made every
+/// created player stronger than his club's level. Returns the stats written.
+fn write_calibrated_template(
+    data: &mut [u8],
+    id: u16,
+    reg_pos: Pes6Position,
+    target_overall: u8,
+) -> [(StatField, u16); 26] {
+    let target = i32::from(target_overall);
+    let mut t = target;
+    let mut best = ability_template(reg_pos, target_overall);
+    let mut best_err = i32::MAX;
+    for _ in 0..4 {
+        let tpl = ability_template(reg_pos, t.clamp(40, 99) as u8);
+        for (f, v) in tpl {
+            set_stat(data, id, f, v);
+        }
+        let got = i32::from(compute_overall(data, id, reg_pos));
+        let err = got - target;
+        if err.abs() < best_err {
+            best_err = err.abs();
+            best = tpl;
+        }
+        if err == 0 {
+            break;
+        }
+        t -= err;
+    }
+    for (f, v) in best {
         set_stat(data, id, f, v);
+    }
+    best
+}
+
+/// Rebuild a player's 26 abilities for `target_overall` from the position template, keeping
+/// his own strengths and weaknesses (how far each stat sits from the template at his current
+/// level) but only up to ±4. Wipes stats inflated or deflated by earlier runs and puts every
+/// rebalanced player of a league on the same scale.
+pub fn rebalance_player_abilities(data: &mut [u8], id: u16, target_overall: u8) -> bool {
+    if player_address(id).is_none() {
+        return false;
+    }
+    let reg_pos = Pes6Position::from_reg_code(get_stat(data, id, fields::REG_POS) as u8)
+        .unwrap_or(Pes6Position::Cm);
+    let before: Vec<i32> = ability_template(reg_pos, target_overall)
+        .iter()
+        .map(|(f, _)| get_stat(data, id, *f) as i32)
+        .collect();
+    let at_target = write_calibrated_template(data, id, reg_pos, target_overall);
+    // How far each stat sat from the template, minus the player's overall offset (median),
+    // so only his relative strengths and weaknesses are kept.
+    let devs: Vec<i32> = at_target
+        .iter()
+        .zip(&before)
+        .map(|((_, t), b)| b - i32::from(*t))
+        .collect();
+    let mut sorted = devs.clone();
+    sorted.sort_unstable();
+    let shift = sorted[sorted.len() / 2];
+    for ((f, tgt), dev) in at_target.iter().zip(devs) {
+        let own = (dev - shift).clamp(-REBALANCE_KEEP, REBALANCE_KEEP);
+        set_stat(data, id, *f, (i32::from(*tgt) + own).clamp(1, 99) as u16);
+    }
+    // The kept strengths can move the OVR a little: shift everything to land on the target.
+    for _ in 0..3 {
+        let err = i32::from(compute_overall(data, id, reg_pos)) - i32::from(target_overall);
+        if err == 0 {
+            break;
+        }
+        for (f, _) in &at_target {
+            let cur = get_stat(data, id, *f) as i32;
+            set_stat(data, id, *f, (cur - err).clamp(1, 99) as u16);
+        }
     }
     set_stat(data, id, fields::ABILITY_EDITED, 1);
     true
 }
+
+/// How much of a player's individual deviation from the template a rebalance keeps.
+const REBALANCE_KEEP: i32 = 4;
 
 /// Relative stat adjustments (derived from live FotMob rating, goals, assists, and market value).
 #[derive(Debug, Clone, Default)]
@@ -1271,5 +1356,40 @@ mod bonus_band_tests {
         let sta = get_stat(&data, id, fields::STAMINA);
         assert!(men <= 66 + 8, "mentality {men}");
         assert!(sta <= 66 + 8, "stamina {sta}");
+    }
+}
+
+#[cfg(test)]
+mod rebalance_tests {
+    use super::*;
+
+    #[test]
+    fn rebalance_lands_on_target_and_trims_inflated_stats() {
+        let mut data = vec![0u8; crate::OF_BYTE_LENGTH];
+        let id: u16 = 1500;
+        set_stat(&mut data, id, fields::REG_POS, 0);
+        let reg = Pes6Position::from_reg_code(0).unwrap_or(Pes6Position::Cm);
+        for (f, v) in ability_template(reg, 68) {
+            set_stat(&mut data, id, f, v);
+        }
+        set_stat(&mut data, id, fields::MENTALITY, 90);
+        set_stat(&mut data, id, fields::TEAMWORK, 90);
+        rebalance_player_abilities(&mut data, id, 66);
+        let ov = i32::from(compute_overall(&data, id, reg));
+        assert!((ov - 66).abs() <= 2, "overall {ov}");
+        let t66 = ability_template(reg, 66);
+        for (f, v) in t66 {
+            let cur = get_stat(&data, id, f) as i32;
+            assert!((cur - i32::from(v)).abs() <= REBALANCE_KEEP, "{cur} vs {v}");
+        }
+        // Repeating it barely moves anything (no drift run after run).
+        let before: Vec<u16> = t66.iter().map(|(f, _)| get_stat(&data, id, *f)).collect();
+        for _ in 0..5 {
+            rebalance_player_abilities(&mut data, id, 66);
+        }
+        for ((f, _), b) in t66.iter().zip(before) {
+            let a = get_stat(&data, id, *f) as i32;
+            assert!((a - i32::from(b)).abs() <= 2, "{a} vs {b}");
+        }
     }
 }

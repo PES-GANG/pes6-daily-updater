@@ -933,13 +933,27 @@ pub async fn run_update(
                     let of_fallback = club_average_overall.get(&club_idx).copied().unwrap_or(72);
                     let club_tier = resolve_club_tier(snap, of_fallback);
                     let cur_ov = of.player(pid).map(|p| p.overall).unwrap_or(club_tier);
-                    if let Some((adj, reason)) = compute_stats_adjustment(
+                    let mut rebalanced = false;
+                    if options.rebalance_stats {
+                        let age = if (16..=44).contains(&member.age) { member.age as u8 } else { 24 };
+                        let target = member
+                            .estimated_ovr
+                            .unwrap_or_else(|| estimate_target_overall(member, club_tier, age));
+                        rebalanced = of.rebalance_player_abilities(pid, target);
+                    }
+                    let base_ov = of.player(pid).map(|p| p.overall).unwrap_or(cur_ov);
+                    if let Some((mut adj, mut reason)) = compute_stats_adjustment(
                         member,
-                        cur_ov,
+                        base_ov,
                         club_tier,
                         options.recalc_stats_by_division,
                     ) {
-                        if of.adjust_player_stats(pid, &adj) {
+                        if rebalanced {
+                            // The level is already set by the rebalance: only the bonuses remain.
+                            adj.core_delta = 0;
+                            reason = format!("rebalanceado; {reason}");
+                        }
+                        if of.adjust_player_stats(pid, &adj) || rebalanced {
                             let new_ov = of.player(pid).map(|p| p.overall).unwrap_or(cur_ov);
                             report.stats_updated.push(format!(
                                 "{} ({pes6_club_name}): OVR {cur_ov} -> {new_ov} [{reason}]",
