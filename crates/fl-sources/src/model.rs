@@ -502,6 +502,9 @@ pub struct SquadSnapshot {
     /// starter's pitch location: the XI and formation are copied from it.
     #[serde(default)]
     pub reference_lineup: Option<RealLineup>,
+    /// The most recent match with a located XI (used in "último partido" mode).
+    #[serde(default)]
+    pub latest_lineup: Option<RealLineup>,
 }
 
 /// One starter of a real match lineup with his location on the pitch.

@@ -42,7 +42,11 @@ pub fn settings_path() -> PathBuf {
 /// Persisted app settings. Data sources are fixed (FotMob + Transfermarkt), so there is
 /// nothing to choose anymore; old `api_football_key` / `enable_espn` keys in an existing
 /// `settings.json` are ignored on load.
-pub struct AppSettings {}
+pub struct AppSettings {
+    /// Last choice of "formación habitual" / "último partido".
+    #[serde(default)]
+    pub formation_mode: crate::config::FormationMode,
+}
 
 pub fn load_settings() -> AppSettings {
     std::fs::read_to_string(settings_path())

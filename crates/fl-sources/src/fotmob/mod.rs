@@ -379,7 +379,13 @@ impl FotmobScraper {
         team_name: &str,
         cache: &TeamPayloadCache,
     ) -> Result<
-        Option<(Option<String>, String, Vec<String>, Option<crate::model::RealLineup>)>,
+        Option<(
+            Option<String>,
+            String,
+            Vec<String>,
+            Option<crate::model::RealLineup>,
+            Option<crate::model::RealLineup>,
+        )>,
         FotmobError,
     > {
         let pages = recent_team_match_pages(data, team_id, 5);
@@ -522,7 +528,12 @@ impl FotmobScraper {
                 formation: f.clone(),
                 players: spots.clone(),
             });
-        Ok(Some((formation, source_url, top_starters, reference)))
+        let latest = located.first().map(|(_, url, f, spots)| crate::model::RealLineup {
+            match_url: url.clone(),
+            formation: f.clone(),
+            players: spots.clone(),
+        });
+        Ok(Some((formation, source_url, top_starters, reference, latest)))
     }
 
     async fn fetch_club(&self, run: &ClubRun<'_>, team_id: i64) -> Result<ClubResult, FotmobError> {
@@ -564,7 +575,8 @@ impl FotmobScraper {
         } else {
             None
         };
-        if let Some((formation, source_url, starters, reference)) = recent_tactics {
+        if let Some((formation, source_url, starters, reference, latest)) = recent_tactics {
+            snapshot.latest_lineup = latest;
             if reference.is_some() {
                 snapshot.reference_lineup = reference;
                 snapshot.tactics_recent = true;

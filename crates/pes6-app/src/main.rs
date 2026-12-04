@@ -51,6 +51,10 @@ enum Commands {
         /// Limitar cantidad de clubes a procesar (útil para pruebas rápidas)
         #[arg(long)]
         max_clubs: Option<usize>,
+        /// Copiar el once y la formación del último partido (por defecto: formación habitual
+        /// de los últimos 5 partidos)
+        #[arg(long)]
+        ultimo_partido: bool,
     },
     /// Inspeccionar un PES 6 Option File (clubes, jugadores, slots libres)
     Inspect {
@@ -144,6 +148,7 @@ fn main() -> Result<()> {
             clubs,
             fotmob_id,
             max_clubs,
+            ultimo_partido,
         }) => {
             let save_path = save
                 .or_else(|| discover_option_files().into_iter().next())
@@ -208,6 +213,11 @@ fn main() -> Result<()> {
                 selected_clubs,
                 manual_fotmob_ids,
                 max_clubs,
+                formation_mode: if ultimo_partido {
+                    pes6_engine::FormationMode::LastMatch
+                } else {
+                    pes6_engine::FormationMode::Usual
+                },
                 ..UpdateOptions::default()
             };
 

@@ -5,6 +5,17 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// Which real match the Starting XI and formation are copied from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FormationMode {
+    /// Usual formation: the most used in the last 5 matches, copied from the last
+    /// match played with it.
+    #[default]
+    Usual,
+    /// Exactly the XI and formation of the most recent match.
+    LastMatch,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateOptions {
     pub save_path: PathBuf,
@@ -19,6 +30,9 @@ pub struct UpdateOptions {
     pub captains: bool,
     pub formations: bool,
     pub lineups: bool,
+    /// Habitual (most used in the last 5) or the last match.
+    #[serde(default)]
+    pub formation_mode: FormationMode,
     pub preview: bool,
     /// Optional explicit set of PES 6 club indices (`0..140`) to update.
     /// `None` means all matched clubs.
@@ -42,6 +56,7 @@ impl Default for UpdateOptions {
             captains: true,
             formations: true,
             lineups: true,
+            formation_mode: FormationMode::Usual,
             preview: false,
             selected_clubs: None,
             manual_fotmob_ids: HashMap::new(),

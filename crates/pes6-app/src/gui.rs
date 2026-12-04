@@ -101,6 +101,7 @@ impl Pes6App {
         if let Some(p) = detected {
             options.save_path = p;
         }
+        options.formation_mode = pes6_engine::load_settings().formation_mode;
 
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -1102,6 +1103,34 @@ impl eframe::App for Pes6App {
                             );
                         });
                     }
+
+                    // Which real match the XI and formation are copied from.
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Formación y once:").strong());
+                        let before = self.options.formation_mode;
+                        ui.radio_value(
+                            &mut self.options.formation_mode,
+                            pes6_engine::FormationMode::Usual,
+                            "Formación habitual",
+                        )
+                        .on_hover_text(
+                            "La formación más usada en los últimos 5 partidos, copiando el once del último partido jugado con ella (evita rotaciones de copa).",
+                        );
+                        ui.radio_value(
+                            &mut self.options.formation_mode,
+                            pes6_engine::FormationMode::LastMatch,
+                            "Último partido",
+                        )
+                        .on_hover_text(
+                            "Copia exacto el once y la formación del partido más reciente, aunque haya sido una rotación o un cambio de esquema.",
+                        );
+                        if self.options.formation_mode != before {
+                            let mut st = pes6_engine::load_settings();
+                            st.formation_mode = self.options.formation_mode;
+                            pes6_engine::save_settings(&st);
+                        }
+                    });
 
                     // Fixed data sources (no selector): FotMob + Transfermarkt.
                     ui.add_space(4.0);

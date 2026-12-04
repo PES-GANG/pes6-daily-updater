@@ -463,6 +463,7 @@ pub(crate) fn extract_squad_snapshot(data: &Value, team_id: i64, team_name: &str
         club_tier_ovr: None,
         tactics_recent: false,
         reference_lineup: None,
+        latest_lineup: None,
     }
 }
 

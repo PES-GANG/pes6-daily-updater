@@ -77,7 +77,7 @@ pub fn save_transfermarkt_clubs(map: &HashMap<String, TransfermarktClubRef>) {
 fn tm_cache_path(verein_id: i64) -> PathBuf {
     cache_dir()
         .join("transfermarkt")
-        .join(format!("tm_v10_{verein_id}.json"))
+        .join(format!("tm_v11_{verein_id}.json"))
 }
 
 fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<TransfermarktClubResult> {
@@ -1377,8 +1377,13 @@ pub async fn fetch_transfermarkt_club(
             formation: f.clone(),
             players: spots.clone(),
         });
+    let mut latest_lineup = located.first().map(|(_, url, f, spots)| fl_sources::model::RealLineup {
+        match_url: url.clone(),
+        formation: f.clone(),
+        players: spots.clone(),
+    });
     // Usual line from the squad (the pitch only shows surnames).
-    if let Some(r) = reference_lineup.as_mut() {
+    for r in [reference_lineup.as_mut(), latest_lineup.as_mut()].into_iter().flatten() {
         for spot in r.players.iter_mut().filter(|s| s.usual_line.is_none()) {
             let key = fl_text::fold_text(&spot.name);
             let found = members.iter().find(|m| {
@@ -1439,6 +1444,7 @@ pub async fn fetch_transfermarkt_club(
             club_tier_ovr: Some(club_tier_ovr),
             tactics_recent,
             reference_lineup,
+            latest_lineup,
         },
         captain,
         context_label,

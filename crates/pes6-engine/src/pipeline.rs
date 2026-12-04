@@ -1071,9 +1071,16 @@ pub async fn run_update(
 
         // Reference XI: the last match played with the usual formation, with every
         // starter's real pitch location → exact PES 6 formation and places.
+        let chosen = match options.formation_mode {
+            crate::config::FormationMode::Usual => {
+                snap.reference_lineup.as_ref().or(snap.latest_lineup.as_ref())
+            }
+            crate::config::FormationMode::LastMatch => {
+                snap.latest_lineup.as_ref().or(snap.reference_lineup.as_ref())
+            }
+        };
         let real = if options.formations && options.lineups {
-            snap.reference_lineup
-                .as_ref()
+            chosen
                 .filter(|r| r.players.len() == 11)
                 .and_then(|r| {
                     let spots: Vec<pes6_save::real_lineup::PitchSpot> = r
@@ -1109,8 +1116,12 @@ pub async fn run_update(
         if let Some((r, rf)) = &real {
             if of.write_formation_abc(club_idx, &rf.places) {
                 report.formations_updated.push(format!(
-                    "{pes6_club_name}: {} (once real del partido {})",
+                    "{pes6_club_name}: {} ({}: once real del partido {})",
                     rf.label(),
+                    match options.formation_mode {
+                        crate::config::FormationMode::Usual => "formación habitual",
+                        crate::config::FormationMode::LastMatch => "último partido",
+                    },
                     r.match_url
                 ));
             }
