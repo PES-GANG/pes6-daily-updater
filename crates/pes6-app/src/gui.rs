@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use pes6_engine::{
     FotmobMatchPreview, ProgressEvent, RunReport, TransfermarktClubRef, UpdateOptions,
-    app_data_dir, backups_dir, discover_option_files, fetch_transfermarkt_league_clubs,
-    load_manual_fotmob_ids, load_transfermarkt_clubs, match_tm_league_to_pes6,
+    app_data_dir, backups_dir, discover_option_files,
+    load_manual_fotmob_ids, load_transfermarkt_clubs,
     parse_fotmob_id_input, parse_transfermarkt_club_url, preview_fotmob_matches,
-    save_manual_fotmob_ids, save_transfermarkt_clubs, load_sofascore_teams,
-    parse_sofascore_team_url, save_sofascore_teams, load_flashscore_teams,
+    save_manual_fotmob_ids, save_transfermarkt_clubs, load_flashscore_teams,
     parse_flashscore_team_url, save_flashscore_teams,
 };
+use pes6_engine::ai_import::{self, AiStore, PromptClub};
 use pes6_save::{OptionFile, Pes6Club, Pes6LeagueClub, Pes6LeagueGroup};
 
 enum Screen {
@@ -45,6 +45,9 @@ struct FileSummary {
     all_clubs_editor: Vec<Pes6LeagueClub>,
     fotmob_matches: HashMap<usize, FotmobMatchPreview>,
     club_emblems: HashMap<usize, (usize, usize, Vec<u8>)>,
+    /// Current squad of every club (name, PES 6 position) and its league, for AI prompts.
+    club_squads: HashMap<usize, Vec<(String, String)>>,
+    club_league: HashMap<usize, String>,
 }
 
 pub struct Pes6App {
@@ -66,19 +69,14 @@ pub struct Pes6App {
     /// PES6.exe checked for the ml5000 patch, and its status.
     pes6_exe: Option<std::path::PathBuf>,
     ml5000: pes6_engine::exe_patch::Ml5000Status,
-    /// Per-league Transfermarkt competition URL input (`league_idx -> url`).
-    league_tm_inputs: HashMap<usize, String>,
-    /// Per-league status message after linking from Transfermarkt (`league_idx -> (ok, msg)`).
-    league_tm_status: HashMap<usize, (bool, String)>,
-    /// Background result from async league Transfermarkt link fetch.
-    league_tm_pending: Arc<
-        Mutex<
-            Option<(
-                usize,
-                Result<(usize, usize, Vec<(String, TransfermarktClubRef)>), String>,
-            )>,
-        >,
-    >,
+    /// Clubs whose data was imported from an AI answer (`ai_imports.json`).
+    ai_store: AiStore,
+    /// "Importar respuesta de IA" window: open, pasted text, last result lines.
+    ai_window_open: bool,
+    ai_text: String,
+    ai_result: Vec<String>,
+    /// Last "prompt copied" notice.
+    ai_notice: Option<String>,
     club_search: String,
     save_input: String,
     file_summary: Option<Result<FileSummary, String>>,
@@ -141,9 +139,11 @@ impl Pes6App {
             tm_clubs,
             pes6_exe,
             ml5000,
-            league_tm_inputs: HashMap::new(),
-            league_tm_status: HashMap::new(),
-            league_tm_pending: Arc::new(Mutex::new(None)),
+            ai_store: ai_import::load_ai_imports(),
+            ai_window_open: false,
+            ai_text: String::new(),
+            ai_result: Vec::new(),
+            ai_notice: None,
             club_search: String::new(),
             save_input,
             file_summary: None,
@@ -207,6 +207,22 @@ impl Pes6App {
                 self.emblem_textures.clear();
                 // Start with no clubs checked so the user picks specific teams deliberately
                 self.selected_club_ids.clear();
+                let club_squads: HashMap<usize, Vec<(String, String)>> = raw_clubs
+                    .iter()
+                    .map(|c| {
+                        let squad = of
+                            .club_squad(c.index)
+                            .iter()
+                            .filter_map(|e| of.player(e.player_id))
+                            .map(|p| (p.name.clone(), p.reg_pos.label().to_owned()))
+                            .collect();
+                        (c.index, squad)
+                    })
+                    .collect();
+                let club_league: HashMap<usize, String> = leagues
+                    .iter()
+                    .flat_map(|l| l.clubs.iter().map(|c| (c.club.index, l.name.clone())))
+                    .collect();
                 self.file_summary = Some(Ok(FileSummary {
                     clubs,
                     named_players,
@@ -215,6 +231,8 @@ impl Pes6App {
                     all_clubs_editor,
                     fotmob_matches,
                     club_emblems,
+                    club_squads,
+                    club_league,
                 }));
             }
             Err(e) => {
@@ -424,6 +442,119 @@ impl Pes6App {
         )
     }
 
+    /// Clubs of the loaded save as prompt input (current squad and league).
+    fn prompt_clubs(&self, indices: &[usize]) -> Vec<PromptClub> {
+        let Some(Ok(sum)) = &self.file_summary else {
+            return Vec::new();
+        };
+        indices
+            .iter()
+            .filter_map(|idx| {
+                let club = sum.all_clubs_editor.iter().find(|c| c.club.index == *idx)?;
+                Some(PromptClub {
+                    index: *idx,
+                    name: club.club.name.clone(),
+                    league: sum.club_league.get(idx).cloned().unwrap_or_default(),
+                    players: sum.club_squads.get(idx).cloned().unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    /// Build the AI prompt for these clubs and put it on the clipboard.
+    fn copy_ai_prompt(&mut self, ctx: &egui::Context, indices: &[usize]) {
+        let clubs = self.prompt_clubs(indices);
+        if clubs.is_empty() {
+            return;
+        }
+        ctx.copy_text(ai_import::build_prompt_today(&clubs));
+        self.ai_notice = Some(format!(
+            "Prompt copiado ({} club(es)). Pégalo en ChatGPT, Gemini o Claude con búsqueda web activada; \
+             luego copia la respuesta y usa \"Importar respuesta de IA\".",
+            clubs.len()
+        ));
+    }
+
+    /// The "Importar respuesta de IA" window.
+    fn show_ai_window(&mut self, ctx: &egui::Context) {
+        if !self.ai_window_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Importar respuesta de IA")
+            .open(&mut open)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Pega aquí la respuesta completa de la IA (puede traer ```json o texto alrededor). \
+                         Los datos se usan solo para clubes sin FotMob ni Transfermarkt y siempre pasan por la vista previa.",
+                    )
+                    .small(),
+                );
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.ai_text)
+                            .desired_rows(12)
+                            .desired_width(f32::INFINITY)
+                            .code_editor(),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Importar").clicked() {
+                        let save_clubs: Vec<(usize, String)> = match &self.file_summary {
+                            Some(Ok(sum)) => sum
+                                .all_clubs_editor
+                                .iter()
+                                .map(|c| (c.club.index, c.club.name.clone()))
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        self.ai_result = match ai_import::parse_response(&self.ai_text) {
+                            Ok((clubs, warnings)) => {
+                                let mut lines = ai_import::import_into_store(
+                                    &mut self.ai_store,
+                                    clubs,
+                                    &save_clubs,
+                                    ai_import::now_utc(),
+                                );
+                                ai_import::save_ai_imports(&self.ai_store);
+                                lines.extend(warnings.into_iter().map(|w| format!("! {w}")));
+                                self.ai_text.clear();
+                                lines
+                            }
+                            Err(e) => vec![format!("✗ {e}")],
+                        };
+                    }
+                    if ui.button("Limpiar").clicked() {
+                        self.ai_text.clear();
+                        self.ai_result.clear();
+                    }
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} club(es) con datos de IA guardados",
+                            self.ai_store.clubs.len()
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                });
+                for line in &self.ai_result {
+                    let color = if line.starts_with('✓') {
+                        egui::Color32::from_rgb(100, 210, 120)
+                    } else if line.starts_with('✗') {
+                        egui::Color32::from_rgb(240, 110, 110)
+                    } else {
+                        egui::Color32::from_rgb(230, 190, 90)
+                    };
+                    ui.label(egui::RichText::new(line).small().color(color));
+                }
+            });
+        if !open {
+            self.ai_window_open = false;
+        }
+    }
+
     fn render_club_fotmob_controls(
         &mut self,
         ui: &mut egui::Ui,
@@ -620,11 +751,7 @@ impl Pes6App {
                     .hint_text(hint_text),
             );
             if resp.changed() {
-                if let Some(sofa_id) = parse_sofascore_team_url(entry) {
-                    let mut ids = load_sofascore_teams();
-                    ids.insert(key, sofa_id);
-                    save_sofascore_teams(&ids);
-                } else if let Some(fs_link) = parse_flashscore_team_url(entry) {
+                if let Some(fs_link) = parse_flashscore_team_url(entry) {
                     let mut links = load_flashscore_teams();
                     links.insert(key, fs_link);
                     save_flashscore_teams(&links);
@@ -667,6 +794,23 @@ impl Pes6App {
                 let _ = opener::open(format!(
                     "https://www.transfermarkt.com/schnellsuche/ergebnis/schnellsuche?query={q}"
                 ));
+            }
+            let has_ai = self.ai_store.clubs.contains_key(&id);
+            if ui
+                .small_button(
+                    egui::RichText::new(if has_ai { "IA ✓" } else { "IA" })
+                        .small()
+                        .color(egui::Color32::from_rgb(240, 180, 90)),
+                )
+                .on_hover_text(if has_ai {
+                    "Tiene datos importados de IA (se usan si no hay FotMob ni Transfermarkt). Clic: copiar de nuevo el prompt de este club"
+                } else {
+                    "Copiar el prompt de IA de este club (para ChatGPT, Gemini o Claude)"
+                })
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.copy_ai_prompt(&ctx, &[id]);
             }
         }
         preview_requested
@@ -958,6 +1102,7 @@ fn parse_pes6_emblem_bin(data: &[u8]) -> HashMap<usize, (usize, usize, Vec<u8>)>
 
 impl eframe::App for Pes6App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.show_ai_window(ctx);
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(4.0);
             ui.heading("PES 6 Daily Edit");
@@ -968,28 +1113,6 @@ impl eframe::App for Pes6App {
                 .weak(),
             );
             ui.separator();
-
-            // Poll background Transfermarkt league link result if any
-            if let Some((l_idx, res)) = self.league_tm_pending.lock().ok().and_then(|mut g| g.take()) {
-                match res {
-                    Ok((matched_cnt, total_cnt, pairs)) => {
-                        for (k, v) in pairs {
-                            self.tm_clubs.insert(k, v);
-                        }
-                        save_transfermarkt_clubs(&self.tm_clubs);
-                        self.league_tm_status.insert(
-                            l_idx,
-                            (
-                                true,
-                                format!("✓ {matched_cnt}/{total_cnt} equipos vinculados con Transfermarkt"),
-                            ),
-                        );
-                    }
-                    Err(e) => {
-                        self.league_tm_status.insert(l_idx, (false, format!("✗ {e}")));
-                    }
-                }
-            }
 
             // Check if background run completed
             let finished = if let Screen::Running {
@@ -1239,7 +1362,7 @@ impl eframe::App for Pes6App {
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(
-                            "Fuentes fijas: FotMob + Transfermarkt + SofaScore + Flashscore. Las alineaciones de los últimos 5 partidos se votan entre todas (formación, once y ubicación). Pega la URL de SofaScore o Flashscore de un equipo para fijar su vínculo.",
+                            "Fuentes: FotMob (principal) + Transfermarkt (manual: pega la URL del club; botón TM para buscarlo) + IA (botón IA: copia el prompt; luego \"Importar respuesta de IA\"). Flashscore aporta las alineaciones de los últimos 5 partidos.",
                         )
                         .small()
                         .color(egui::Color32::from_rgb(100, 210, 120)),
@@ -1313,7 +1436,25 @@ impl eframe::App for Pes6App {
                                     ))
                                     .weak(),
                                 );
+                                ui.separator();
+                                if ui
+                                    .small_button(
+                                        egui::RichText::new("Importar respuesta de IA")
+                                            .color(egui::Color32::from_rgb(240, 180, 90)),
+                                    )
+                                    .on_hover_text("Pegar el JSON que devolvió ChatGPT, Gemini o Claude")
+                                    .clicked()
+                                {
+                                    self.ai_window_open = true;
+                                }
                             });
+                            if let Some(notice) = &self.ai_notice {
+                                ui.label(
+                                    egui::RichText::new(notice)
+                                        .small()
+                                        .color(egui::Color32::from_rgb(240, 180, 90)),
+                                );
+                            }
 
                             let mut preview_club_req: Option<usize> = None;
                             let query = self.club_search.trim().to_lowercase();
@@ -1470,88 +1611,23 @@ impl eframe::App for Pes6App {
                                                     }
                                                     if ui
                                                         .small_button(
-                                                            egui::RichText::new("Search TM league")
+                                                            egui::RichText::new("Prompt IA (liga)")
                                                                 .color(egui::Color32::from_rgb(
-                                                                    195, 145, 255,
+                                                                    240, 180, 90,
                                                                 )),
                                                         )
-                                                        .on_hover_text(format!(
-                                                            "Buscar \"{}\" en Transfermarkt",
-                                                            league.name
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        let q = league.name.trim().replace(' ', "+");
-                                                        let _ = opener::open(format!(
-                                                            "https://www.transfermarkt.com/schnellsuche/ergebnis/schnellsuche?query={q}"
-                                                        ));
-                                                    }
-                                                });
-                                                ui.horizontal(|ui| {
-                                                    let tm_url_entry = self
-                                                        .league_tm_inputs
-                                                        .entry(l_idx)
-                                                        .or_default();
-                                                    ui.add(
-                                                        egui::TextEdit::singleline(tm_url_entry)
-                                                            .desired_width(290.0)
-                                                            .hint_text("Pega URL de liga Transfermarkt (ej: .../wettbewerb/CL2F)"),
-                                                    );
-                                                    let can_link = tm_url_entry
-                                                        .to_ascii_lowercase()
-                                                        .contains("transfermarkt.");
-                                                    if ui
-                                                        .add_enabled(
-                                                            can_link,
-                                                            egui::Button::new(
-                                                                egui::RichText::new("Vincular liga TM")
-                                                                    .small()
-                                                                    .color(egui::Color32::from_rgb(
-                                                                        195, 145, 255,
-                                                                    )),
-                                                            ),
-                                                        )
                                                         .on_hover_text(
-                                                            "Reads all clubs from that Transfermarkt league and links them by name automatically",
+                                                            "Copiar un prompt de IA con todos los clubes de esta liga (para ligas largas, mejor por club)",
                                                         )
                                                         .clicked()
                                                     {
-                                                        let url = tm_url_entry.trim().to_owned();
-                                                        let league_clubs: Vec<Pes6Club> = league
+                                                        let ids: Vec<usize> = league
                                                             .clubs
                                                             .iter()
-                                                            .map(|c| c.club.clone())
+                                                            .map(|c| c.club.index)
                                                             .collect();
-                                                        let total_cnt = league_clubs.len();
-                                                        let pending = self.league_tm_pending.clone();
-                                                        let repaint = ui.ctx().clone();
-                                                        self.league_tm_status.insert(
-                                                            l_idx,
-                                                            (true, "Buscando equipos en Transfermarkt...".to_owned()),
-                                                        );
-                                                        self.runtime.spawn(async move {
-                                                            let out = match fetch_transfermarkt_league_clubs(&url).await {
-                                                                Ok(tm_list) => {
-                                                                    let pairs = match_tm_league_to_pes6(&league_clubs, &tm_list);
-                                                                    Ok((pairs.len(), total_cnt, pairs))
-                                                                }
-                                                                Err(e) => Err(format!("{e}")),
-                                                            };
-                                                            if let Ok(mut guard) = pending.lock() {
-                                                                *guard = Some((l_idx, out));
-                                                            }
-                                                            repaint.request_repaint();
-                                                        });
-                                                    }
-                                                    if let Some((ok, msg)) =
-                                                        self.league_tm_status.get(&l_idx)
-                                                    {
-                                                        let col = if *ok {
-                                                            egui::Color32::from_rgb(100, 210, 120)
-                                                        } else {
-                                                            egui::Color32::from_rgb(240, 110, 110)
-                                                        };
-                                                        ui.label(egui::RichText::new(msg).small().color(col));
+                                                        let ctx = ui.ctx().clone();
+                                                        self.copy_ai_prompt(&ctx, &ids);
                                                     }
                                                 });
                                                 for item in &matching {
