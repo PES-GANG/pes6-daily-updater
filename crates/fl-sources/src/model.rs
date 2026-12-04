@@ -505,6 +505,11 @@ pub struct SquadSnapshot {
     /// The most recent match with a located XI (used in "último partido" mode).
     #[serde(default)]
     pub latest_lineup: Option<RealLineup>,
+    /// Every located XI of the club's last matches, from every source (FotMob,
+    /// Transfermarkt, SofaScore…). [`crate::lineup_consensus`] votes over them to
+    /// produce `reference_lineup` / `latest_lineup`.
+    #[serde(default)]
+    pub lineup_candidates: Vec<RealLineup>,
 }
 
 /// One starter of a real match lineup with his location on the pitch.
@@ -534,6 +539,18 @@ pub struct RealLineup {
     pub match_url: String,
     pub formation: Option<String>,
     pub players: Vec<LineupSpot>,
+    /// Source name ("FotMob", "Transfermarkt", "SofaScore", or "FotMob+SofaScore"
+    /// for a consensus lineup).
+    #[serde(default)]
+    pub source: String,
+    /// Match day (UTC), when the source gives it: used to pair the same match
+    /// across sources.
+    #[serde(default)]
+    pub match_date: Option<chrono::NaiveDate>,
+    /// `true` when locations were measured on the source's pitch drawing (FotMob,
+    /// Transfermarkt); `false` when derived from the formation and lineup order.
+    #[serde(default)]
+    pub measured: bool,
 }
 
 impl Eq for RealLineup {}

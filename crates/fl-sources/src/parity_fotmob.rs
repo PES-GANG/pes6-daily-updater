@@ -248,7 +248,7 @@ async fn formation_enrichment_matches_expected() {
             .await
             .unwrap();
         let (formation, url) = found
-            .and_then(|(f, u, _, _, _)| f.map(|f| (json!(f), json!(u))))
+            .and_then(|(f, u, _, _, _, _)| f.map(|f| (json!(f), json!(u))))
             .unwrap_or((Value::Null, json!("")));
         assert_eq!(
             formation, wanted["enriched_formation"],
@@ -284,6 +284,7 @@ async fn tactics_match_expected() {
             tactics_recent: false,
             reference_lineup: None,
             latest_lineup: None,
+            lineup_candidates: Vec::new(),
         })
         .collect();
     let dir = tempfile::tempdir().unwrap();
