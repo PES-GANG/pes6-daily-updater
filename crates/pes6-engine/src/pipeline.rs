@@ -706,7 +706,12 @@ pub async fn run_update(
                     {
                         lineup_status.insert(
                             i,
-                            "SofaScore encontró un homónimo con otro plantel (pega la URL del club)".to_owned(),
+                            if t.lineups.is_empty() {
+                                "SofaScore: el equipo encontrado no tiene alineaciones para confirmarlo"
+                            } else {
+                                "SofaScore encontró un homónimo con otro plantel (pega la URL del club)"
+                            }
+                            .to_owned(),
                         );
                         continue;
                     }
@@ -792,79 +797,96 @@ pub async fn run_update(
             );
             let key = pes_name.trim().to_lowercase();
             let squad: Vec<String> = snap.members.iter().map(|m| m.player_name.clone()).collect();
-            // A saved link (validated when found, or pasted by hand) is used as is;
-            // otherwise every name match is tried until one fits the squad.
-            let (candidates, from_search): (Vec<fl_sources::flashscore_lineups::FlashscoreTeam>, bool) =
-                match fs_links.get(&key) {
-                    Some(link) if link.is_empty() => (Vec::new(), false), // unlinked by hand
-                    Some(link) => (
-                        fl_sources::flashscore_lineups::FlashscoreTeam::from_link(link)
-                            .into_iter()
-                            .collect(),
-                        false,
-                    ),
-                    None => {
-                        let mut all: Vec<fl_sources::flashscore_lineups::FlashscoreTeam> = Vec::new();
-                        for q in fl_sources::sofascore_lineups::search_queries(&[
-                            snap.club_name.as_str(),
-                            pes_name.as_str(),
-                        ]) {
-                            match fl_sources::flashscore_lineups::find_teams(&http, &q).await {
-                                Ok(found) => {
-                                    for t in found {
-                                        if !all.iter().any(|a| a.id == t.id) {
-                                            all.push(t);
-                                        }
-                                    }
-                                }
-                                Err(_) => {
-                                    consecutive_failures += 1;
-                                    fs_note.insert(i, "Flashscore no respondió");
-                                    break;
-                                }
+            // A saved link (auto-found earlier, or pasted by hand) is tried first. A team
+            // found by name is accepted only when it has located lineups AND they fit the
+            // squad: a homonym with no lineups (San Marcos de Arica vs another "San
+            // Marcos") must not win just because there is nothing to compare. A saved
+            // link that gives no lineups falls back to the search, and is replaced when
+            // the search finds the right club.
+            let saved = fs_links.get(&key).cloned();
+            if saved.as_deref() == Some("") {
+                continue; // unlinked by hand
+            }
+            let mut candidates: Vec<fl_sources::flashscore_lineups::FlashscoreTeam> = saved
+                .as_deref()
+                .and_then(fl_sources::flashscore_lineups::FlashscoreTeam::from_link)
+                .into_iter()
+                .collect();
+            let saved_count = candidates.len();
+            let mut searched = false;
+            let (mut homonym, mut no_lineups, mut no_matches) = (false, false, false);
+            let mut idx = 0;
+            loop {
+                if idx == candidates.len() {
+                    if searched {
+                        break;
+                    }
+                    searched = true;
+                    let mut found_any = Vec::new();
+                    let mut search_failed = false;
+                    for q in fl_sources::sofascore_lineups::search_queries(&[
+                        snap.club_name.as_str(),
+                        pes_name.as_str(),
+                    ]) {
+                        match fl_sources::flashscore_lineups::find_teams(&http, &q).await {
+                            Ok(found) => found_any.extend(found),
+                            Err(_) => {
+                                search_failed = true;
+                                break;
                             }
                         }
-                        if all.is_empty() && !fs_note.contains_key(&i) {
-                            fs_note.insert(i, "no encontrado en Flashscore");
-                        }
-                        all.truncate(3);
-                        (all, true)
                     }
-                };
-            let mut homonym = false;
-            for team in candidates {
+                    if search_failed {
+                        consecutive_failures += 1;
+                        fs_note.insert(i, "Flashscore no respondió");
+                    }
+                    let mut added = 0;
+                    for t in found_any {
+                        if added < 3 && !candidates.iter().any(|c| c.id == t.id) {
+                            candidates.push(t);
+                            added += 1;
+                        }
+                    }
+                    if candidates.is_empty() && !search_failed {
+                        fs_note.insert(i, "no encontrado en Flashscore");
+                    }
+                    if idx == candidates.len() {
+                        break;
+                    }
+                }
+                let team = candidates[idx].clone();
+                let is_saved = idx < saved_count;
+                idx += 1;
                 match fl_sources::flashscore_lineups::recent_lineups(&http, &team, 5, Some(&fs_cache)).await {
                     Ok(found) => {
                         consecutive_failures = 0;
-                        if from_search
+                        if found.lineups.is_empty() {
+                            if found.matches_checked == 0 {
+                                no_matches = true;
+                            } else {
+                                no_lineups = true;
+                            }
+                            continue;
+                        }
+                        if !is_saved
                             && !fl_sources::lineup_consensus::lineups_fit_squad(&found.lineups, &squad)
                         {
                             homonym = true;
                             continue;
                         }
-                        if from_search {
+                        if !is_saved {
                             fs_links.insert(key.clone(), team.link());
                             links_changed = true;
                         }
-                        if found.lineups.is_empty() {
-                            fs_note.insert(
-                                i,
-                                if found.matches_checked == 0 {
-                                    "Flashscore no muestra partidos terminados"
-                                } else {
-                                    "Flashscore no tiene alineaciones de sus últimos partidos"
-                                },
-                            );
-                        } else {
-                            hits += 1;
-                            // Flashscore found a lineup SofaScore couldn't: the club's note no
-                            // longer explains a missing lineup.
-                            if snap.lineup_candidates.is_empty() {
-                                lineup_status.remove(&i);
-                            }
-                            snap.lineup_candidates.extend(found.lineups);
+                        hits += 1;
+                        // Flashscore found a lineup SofaScore couldn't: the club's note no
+                        // longer explains a missing lineup.
+                        if snap.lineup_candidates.is_empty() {
+                            lineup_status.remove(&i);
                         }
-                        homonym = false;
+                        snap.lineup_candidates.extend(found.lineups);
+                        fs_note.remove(&i);
+                        (homonym, no_lineups, no_matches) = (false, false, false);
                         break;
                     }
                     Err(e) if e == "cancelled" => break,
@@ -877,6 +899,10 @@ pub async fn run_update(
             }
             if homonym {
                 fs_note.insert(i, "Flashscore solo tiene homónimos con otro plantel (pega la URL del club)");
+            } else if no_lineups {
+                fs_note.insert(i, "Flashscore no tiene alineaciones de sus últimos partidos");
+            } else if no_matches {
+                fs_note.insert(i, "Flashscore no muestra partidos terminados");
             }
         }
         for (i, note) in fs_note {

@@ -196,9 +196,10 @@ pub fn squad_overlap(lineups: &[RealLineup], squad: &[String]) -> usize {
 }
 
 /// Whether a team found by name is really the club: at least [`SQUAD_CHECK_MIN`]
-/// starters of one of its lineups are in the squad. An unknown squad accepts.
+/// starters of one of its lineups are in the squad. An unknown squad accepts; a team
+/// with no lineups never does (nothing confirms it: a homonym with no data would win).
 pub fn lineups_fit_squad(lineups: &[RealLineup], squad: &[String]) -> bool {
-    squad.is_empty() || lineups.is_empty() || squad_overlap(lineups, squad) >= SQUAD_CHECK_MIN
+    !lineups.is_empty() && (squad.is_empty() || squad_overlap(lineups, squad) >= SQUAD_CHECK_MIN)
 }
 
 fn same_match(a: &RealLineup, b: &RealLineup) -> bool {
@@ -644,6 +645,7 @@ mod tests {
         let theirs = lineup("Flashscore", Some((2026, 11, 29)), other, false);
         assert!(!lineups_fit_squad(&[theirs], &squad));
         assert!(lineups_fit_squad(&[ours], &[]), "unknown squad accepts");
+        assert!(!lineups_fit_squad(&[], &squad), "no lineups never confirm a team");
     }
 
     #[test]
