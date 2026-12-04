@@ -1672,8 +1672,11 @@ mod tests {
 /// Transfermarkt's AWS WAF answers bots with HTTP 202 (or 403/405) and a page that
 /// only loads `challenge.js` instead of the requested page.
 pub fn is_bot_challenge(status: u16, html: &str) -> bool {
-    matches!(status, 202 | 403 | 405)
-        && (html.contains("awswaf") || html.contains("AwsWafIntegration") || html.contains("challenge-container"))
+    status == 202 && html.trim().is_empty()
+        || matches!(status, 202 | 403 | 405)
+            && (html.contains("awswaf")
+                || html.contains("AwsWafIntegration")
+                || html.contains("challenge-container"))
 }
 
 #[cfg(test)]
@@ -1685,6 +1688,7 @@ mod waf_tests {
     fn aws_waf_challenge_is_recognised() {
         let waf = r#"<script src="https://x.token.awswaf.com/challenge.js"></script><div id="challenge-container"></div>"#;
         assert!(is_bot_challenge(202, waf));
+        assert!(is_bot_challenge(202, ""), "club pages: 202 with an empty body");
         assert!(!is_bot_challenge(200, "<table class=\"items\"></table>"));
     }
 

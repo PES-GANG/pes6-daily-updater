@@ -609,6 +609,11 @@ pub async fn run_update(
                 }
                 scrape.squad_snapshots.push(tm_res.snapshot);
                 tm_hits += 1;
+            } else {
+                report.warnings.push(format!(
+                    "{club_name}: Transfermarkt no entregó datos (probablemente su bloqueo anti-bots) — \
+                     usa el botón IA de este club para importar su plantel"
+                ));
             }
         }
         if tm_hits > 0 {
