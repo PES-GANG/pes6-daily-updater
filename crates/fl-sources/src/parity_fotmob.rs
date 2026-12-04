@@ -281,6 +281,7 @@ async fn tactics_match_expected() {
             formation_source_url: String::new(),
             last_starters: Vec::new(),
             club_tier_ovr: None,
+            tactics_recent: false,
         })
         .collect();
     let dir = tempfile::tempdir().unwrap();

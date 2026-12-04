@@ -10,6 +10,7 @@ pub mod model;
 pub mod reconcile;
 pub mod soccerway;
 pub mod sofascore;
+pub mod sofascore_lineups;
 pub mod sortitoutsi;
 pub mod supplemental;
 pub mod tactics;

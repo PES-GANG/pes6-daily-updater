@@ -548,6 +548,7 @@ impl FotmobScraper {
             }
             if !starters.is_empty() {
                 snapshot.last_starters = starters;
+                snapshot.tactics_recent = true;
             }
         }
         let captains = extract_captain(&data, team_id, &team_name)

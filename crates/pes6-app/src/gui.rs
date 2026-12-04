@@ -10,7 +10,8 @@ use pes6_engine::{
     app_data_dir, backups_dir, discover_option_files, fetch_transfermarkt_league_clubs,
     load_manual_fotmob_ids, load_transfermarkt_clubs, match_tm_league_to_pes6,
     parse_fotmob_id_input, parse_transfermarkt_club_url, preview_fotmob_matches,
-    save_manual_fotmob_ids, save_transfermarkt_clubs,
+    save_manual_fotmob_ids, save_transfermarkt_clubs, load_sofascore_teams,
+    parse_sofascore_team_url, save_sofascore_teams,
 };
 use pes6_save::{OptionFile, Pes6Club, Pes6LeagueClub, Pes6LeagueGroup};
 
@@ -601,7 +602,11 @@ impl Pes6App {
                     .hint_text(hint_text),
             );
             if resp.changed() {
-                if let Some(tm_ref) = parse_transfermarkt_club_url(entry) {
+                if let Some(sofa_id) = parse_sofascore_team_url(entry) {
+                    let mut ids = load_sofascore_teams();
+                    ids.insert(key, sofa_id);
+                    save_sofascore_teams(&ids);
+                } else if let Some(tm_ref) = parse_transfermarkt_club_url(entry) {
                     self.unlinked_clubs.remove(&id);
                     self.tm_clubs.insert(key, tm_ref);
                     save_transfermarkt_clubs(&self.tm_clubs);
@@ -1102,7 +1107,7 @@ impl eframe::App for Pes6App {
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(
-                            "Fuentes fijas: FotMob (todos los equipos) + Transfermarkt (equipos/ligas vinculados) — formación y titulares de los últimos 5 partidos",
+                            "Fuentes fijas: FotMob + Transfermarkt; SofaScore (global) completa formación y titulares de los últimos 5 partidos cuando faltan. Pega la URL de SofaScore de un equipo para fijar su vínculo.",
                         )
                         .small()
                         .color(egui::Color32::from_rgb(100, 210, 120)),

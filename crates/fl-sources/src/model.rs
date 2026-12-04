@@ -493,6 +493,11 @@ pub struct SquadSnapshot {
     /// (preferred over the old Option File slot average).
     #[serde(default)]
     pub club_tier_ovr: Option<u8>,
+    /// `true` when `formation`/`last_starters` come from the club's last matches' lineups.
+    /// When `false` (no recent lineup published), the pipeline asks Sofascore before
+    /// falling back to the last recorded / position-derived formation.
+    #[serde(default)]
+    pub tactics_recent: bool,
 }
 
 /// Current captain marker extracted from a club's live team payload.

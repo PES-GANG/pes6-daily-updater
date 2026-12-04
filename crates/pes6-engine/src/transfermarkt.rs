@@ -77,7 +77,7 @@ pub fn save_transfermarkt_clubs(map: &HashMap<String, TransfermarktClubRef>) {
 fn tm_cache_path(verein_id: i64) -> PathBuf {
     cache_dir()
         .join("transfermarkt")
-        .join(format!("tm_v8_{verein_id}.json"))
+        .join(format!("tm_v9_{verein_id}.json"))
 }
 
 fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<TransfermarktClubResult> {
@@ -423,6 +423,9 @@ fn parse_kader_plus_html(html_str: &str) -> HashMap<String, KaderExtra> {
 
 struct FixturesSummary {
     modal_formation: Option<String>,
+    /// Most recent formation recorded anywhere in the season's played matches
+    /// (fallback only when neither the last 5 matches nor Sofascore have one).
+    last_recorded_formation: Option<String>,
     gf_per_game: Option<f64>,
     ga_per_game: Option<f64>,
     recent_match_urls: Vec<String>,
@@ -536,7 +539,7 @@ fn parse_fixtures_summary_html(html_str: &str) -> FixturesSummary {
     // have a formation on Transfermarkt for very few matches; falling back to the whole
     // season picked one stale entry from months ago (usually 4-2-3-1) for most clubs.
     // When none of the last 5 has one, the formation is derived from the XI instead.
-    let _ = &all_forms;
+    let last_recorded_formation = all_forms.last().cloned();
     let modal_formation = if !last_5_forms.is_empty() {
         // Iterate oldest -> newest among the last 5 so ties break to most recent.
         pick_modal_formation(last_5_forms.into_iter().rev())
@@ -562,6 +565,7 @@ fn parse_fixtures_summary_html(html_str: &str) -> FixturesSummary {
 
     FixturesSummary {
         modal_formation,
+        last_recorded_formation,
         gf_per_game,
         ga_per_game,
         recent_match_urls,
@@ -934,8 +938,63 @@ fn build_full_tm_squad(
             starters.push(rows[idx].member.player_name.clone());
         }
     }
-    for (idx, sc, mins) in outfield.into_iter().take(10) {
-        if sc.0 > 0 || mins > 0 {
+    let have_recent = outfield.iter().any(|(_, sc, _)| sc.0 > 0);
+    if have_recent {
+        for (idx, sc, mins) in outfield.into_iter().take(10) {
+            if sc.0 > 0 || mins > 0 {
+                starter_indices.insert(idx);
+                starters.push(rows[idx].member.player_name.clone());
+            }
+        }
+    } else {
+        // No lineup in the last matches: pick by season minutes but keep a real team
+        // shape (a back four: 2 CB + LB + RB, at most 3 forwards). Pure minutes often
+        // gave 6 defenders, so no formation could be derived from that XI.
+        let detail = |i: usize| rows[i].member.extra_positions.first().cloned().unwrap_or_default();
+        let coarse = |i: usize| rows[i].member.position.clone();
+        let candidates: Vec<usize> = outfield
+            .iter()
+            .filter(|(_, _, mins)| *mins > 0)
+            .map(|(i, _, _)| *i)
+            .collect();
+        let (mut cb, mut lb, mut rb, mut def, mut fwd) = (0, 0, 0, 0, 0);
+        let mut picked: Vec<usize> = Vec::new();
+        for &i in &candidates {
+            if picked.len() == 10 {
+                break;
+            }
+            let ok = match (coarse(i).as_str(), detail(i).as_str()) {
+                ("DEF", "LB") => lb < 1 && def < 4,
+                ("DEF", "RB") => rb < 1 && def < 4,
+                ("DEF", _) => cb < 2 && def < 4,
+                ("FWD", _) => fwd < 3,
+                _ => true,
+            };
+            if !ok {
+                continue;
+            }
+            match (coarse(i).as_str(), detail(i).as_str()) {
+                ("DEF", "LB") => lb += 1,
+                ("DEF", "RB") => rb += 1,
+                ("DEF", _) => cb += 1,
+                ("FWD", _) => fwd += 1,
+                _ => {}
+            }
+            if coarse(i) == "DEF" {
+                def += 1;
+            }
+            picked.push(i);
+        }
+        // Not enough players for that shape: complete by minutes.
+        for &i in &candidates {
+            if picked.len() == 10 {
+                break;
+            }
+            if !picked.contains(&i) {
+                picked.push(i);
+            }
+        }
+        for idx in picked {
             starter_indices.insert(idx);
             starters.push(rows[idx].member.player_name.clone());
         }
@@ -1207,6 +1266,7 @@ pub async fn fetch_transfermarkt_club(
         .map(|r| parse_fixtures_summary_html(&r.text()))
         .unwrap_or(FixturesSummary {
             modal_formation: None,
+            last_recorded_formation: None,
             gf_per_game: None,
             ga_per_game: None,
             recent_match_urls: Vec::new(),
@@ -1253,7 +1313,15 @@ pub async fn fetch_transfermarkt_club(
     if members.is_empty() {
         return None;
     }
+    let tactics_recent = !recent_starters.is_empty();
     let mut formation_derived = false;
+    let mut formation_stale = false;
+    if want_formation && fix_summary.modal_formation.is_none() {
+        if let Some(f) = fix_summary.last_recorded_formation.clone() {
+            fix_summary.modal_formation = Some(f);
+            formation_stale = true;
+        }
+    }
     if want_formation && fix_summary.modal_formation.is_none() {
         let codes: Vec<&str> = last_starters
             .iter()
@@ -1269,6 +1337,8 @@ pub async fn fetch_transfermarkt_club(
 
     let formation_source_url = if formation_derived {
         format!("{fix_url}#derived-from-starters")
+    } else if formation_stale {
+        format!("{fix_url}#last-recorded")
     } else if fix_summary.modal_formation.is_some() {
         fix_url
     } else {
@@ -1287,6 +1357,7 @@ pub async fn fetch_transfermarkt_club(
             formation_source_url,
             last_starters,
             club_tier_ovr: Some(club_tier_ovr),
+            tactics_recent,
         },
         captain,
         context_label,
@@ -1488,6 +1559,7 @@ mod tests {
         </tbody></table></div>"#;
         let summary = parse_fixtures_summary_html(html);
         assert_eq!(summary.modal_formation, None);
+        assert_eq!(summary.last_recorded_formation.as_deref(), Some("4-2-3-1"));
         assert_eq!(summary.recent_match_urls.len(), 5);
     }
 
