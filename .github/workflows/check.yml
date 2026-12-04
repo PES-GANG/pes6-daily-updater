@@ -44,6 +44,12 @@ jobs:
       - name: Live lineups (Flashscore + SofaScore + consensus)
         run: cargo test -p fl-sources live_lineups -- --ignored --nocapture
 
+      # Informative: GitHub's datacenter IPs may be treated differently from a home
+      # connection by Transfermarkt, so a failure here is reported, not fatal.
+      - name: Live Transfermarkt league (Segunda División CHI3)
+        continue-on-error: true
+        run: cargo test -p pes6-engine live_tm_league_chi3 -- --ignored --nocapture
+
       - name: Upload PES6DailyEdit.exe
         if: always()
         uses: actions/upload-artifact@v4

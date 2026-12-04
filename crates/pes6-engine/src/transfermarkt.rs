@@ -1505,66 +1505,141 @@ pub async fn fetch_transfermarkt_league_clubs(
         anyhow::bail!("La URL debe ser de transfermarkt.com (o transfermarkt.es)");
     }
     let http = HttpClient::live().map_err(|e| anyhow::anyhow!("HTTP init error: {e}"))?;
+    // A full browser header set: with only User-Agent + Accept-Language some
+    // Transfermarkt edges answer 200 with a page that has no clubs table.
     let headers = [
         (
             "User-Agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         ),
-        ("Accept-Language", "en-US,en;q=0.9,es;q=0.8"),
+        (
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        ),
+        ("Accept-Language", "es-CL,es;q=0.9,en-US;q=0.8,en;q=0.7"),
+        ("Referer", "https://www.transfermarkt.com/"),
+        ("Upgrade-Insecure-Requests", "1"),
+        ("Sec-Fetch-Dest", "document"),
+        ("Sec-Fetch-Mode", "navigate"),
+        ("Sec-Fetch-Site", "same-origin"),
+        ("Sec-Fetch-User", "?1"),
     ];
-    let resp = http
-        .get_ok(&Request::get(url).headers(headers), &RetryPolicy::NONE)
-        .await
-        .map_err(|e| anyhow::anyhow!("No se pudo descargar la liga desde Transfermarkt: {e}"))?;
-    let html_str = resp.text();
-    let doc = Html::parse_document(&html_str);
-    let table_sel = Selector::parse("table.items").unwrap();
-    let link_sel = Selector::parse("a[href*=\"/startseite/verein/\"]").unwrap();
-    let href_re = Regex::new(r"/([^/]+)/startseite/verein/(\d+)").unwrap();
-
-    let mut seen_ids = HashSet::new();
-    let mut clubs = Vec::new();
-
-    let link_els: Vec<scraper::ElementRef<'_>> = if let Some(tbl) = doc.select(&table_sel).next() {
-        let v: Vec<_> = tbl.select(&link_sel).collect();
-        if v.is_empty() {
-            doc.select(&link_sel).collect()
-        } else {
-            v
+    let mut last = String::new();
+    for attempt in 0..3u32 {
+        if attempt > 0 {
+            http.pause(StdDuration::from_secs(3 * u64::from(attempt)))
+                .await
+                .map_err(|_| anyhow::anyhow!("cancelado"))?;
         }
-    } else {
-        doc.select(&link_sel).collect()
+        let resp = match http
+            .execute(&Request::get(url).headers(headers), &RetryPolicy::NONE)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last = format!("no se pudo descargar la página ({e})");
+                continue;
+            }
+        };
+        let html_str = resp.text();
+        if resp.status != 200 {
+            last = format!("Transfermarkt respondió HTTP {}", resp.status);
+            save_league_debug(&html_str);
+            continue;
+        }
+        let clubs = parse_league_clubs(&html_str);
+        if !clubs.is_empty() {
+            return Ok(clubs);
+        }
+        let title = page_title(&html_str);
+        last = format!(
+            "la página recibida no trae la tabla de equipos (título: \"{title}\", {} KB)",
+            html_str.len() / 1024
+        );
+        save_league_debug(&html_str);
+    }
+    anyhow::bail!(
+        "No se encontraron equipos en esa página de liga de Transfermarkt: {last}. \
+         Se guardó lo recibido en {} para revisarlo.",
+        league_debug_path().display()
+    )
+}
+
+fn league_debug_path() -> PathBuf {
+    app_data_dir().join("reports").join("tm_league_debug.html")
+}
+
+fn save_league_debug(html: &str) {
+    let p = league_debug_path();
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(p, html);
+}
+
+fn page_title(html: &str) -> String {
+    let doc = Html::parse_document(html);
+    let sel = Selector::parse("title").expect("static selector");
+    doc.select(&sel)
+        .next()
+        .map(|t| t.text().collect::<String>().trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Clubs of a Transfermarkt league page: links to a club (`/<slug>/startseite/verein/<id>`,
+/// or, failing that, its `kader` / `spielplan` pages), first in the `table.items`
+/// clubs table, else anywhere on the page. Names are the link texts that aren't
+/// numbers (the squad-size column also links to the club).
+pub fn parse_league_clubs(html: &str) -> Vec<(String, TransfermarktClubRef)> {
+    let doc = Html::parse_document(html);
+    let table_sel = Selector::parse("table.items").expect("static selector");
+    let href_re = Regex::new(r"/([^/]+)/(startseite|kader|spielplan)/verein/(\d+)").expect("static regex");
+    let link_sel = Selector::parse("a[href*=\"/verein/\"]").expect("static selector");
+
+    let collect = |links: Vec<scraper::ElementRef<'_>>, kinds: &[&str]| {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for a in links {
+            let Some(caps) = a.value().attr("href").and_then(|h| href_re.captures(h)) else {
+                continue;
+            };
+            if !kinds.contains(&&caps[2]) {
+                continue;
+            }
+            let Ok(verein_id) = caps[3].parse::<i64>() else {
+                continue;
+            };
+            let name = a.text().collect::<String>().trim().to_owned();
+            if name.is_empty() || name.chars().all(|c| c.is_ascii_digit()) || verein_id <= 0 {
+                continue;
+            }
+            if seen.insert(verein_id) {
+                out.push((
+                    name,
+                    TransfermarktClubRef {
+                        slug: caps[1].to_owned(),
+                        verein_id,
+                    },
+                ));
+            }
+        }
+        out
     };
-
-    for a in link_els {
-        let Some(href) = a.value().attr("href") else {
-            continue;
-        };
-        let Some(caps) = href_re.captures(href) else {
-            continue;
-        };
-        let slug = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
-        let Ok(verein_id) = caps.get(2).map(|m| m.as_str()).unwrap_or("").parse::<i64>() else {
-            continue;
-        };
-        let name = a.text().collect::<String>().trim().to_owned();
-        if name.is_empty() || slug.is_empty() || verein_id <= 0 {
-            continue;
-        }
-        if seen_ids.insert(verein_id) {
-            clubs.push((
-                name,
-                TransfermarktClubRef {
-                    slug: slug.to_owned(),
-                    verein_id,
-                },
-            ));
+    let in_tables: Vec<scraper::ElementRef<'_>> =
+        doc.select(&table_sel).flat_map(|t| t.select(&link_sel)).collect();
+    let everywhere: Vec<scraper::ElementRef<'_>> = doc.select(&link_sel).collect();
+    for (links, kinds) in [
+        (in_tables.clone(), &["startseite"][..]),
+        (in_tables, &["startseite", "kader", "spielplan"][..]),
+        (everywhere.clone(), &["startseite"][..]),
+        (everywhere, &["startseite", "kader", "spielplan"][..]),
+    ] {
+        let found = collect(links, kinds);
+        if !found.is_empty() {
+            return found;
         }
     }
-    if clubs.is_empty() {
-        anyhow::bail!("No se encontraron equipos en esa página de liga de Transfermarkt");
-    }
-    Ok(clubs)
+    Vec::new()
 }
 
 /// Match PES 6 clubs in a league against clubs scraped from a Transfermarkt league page.
@@ -1795,5 +1870,58 @@ mod tests {
         let (form, starters) = parse_tm_match_report_lineup(html, "985");
         assert_eq!(form.as_deref(), Some("4-2-3-1"));
         assert_eq!(starters, vec!["201".to_owned(), "202".to_owned()]);
+    }
+}
+
+#[cfg(test)]
+mod league_page_tests {
+    use super::*;
+
+    #[test]
+    fn clubs_table_links_are_read() {
+        // Shape of transfermarkt.com/.../startseite/wettbewerb/CHI3 (4-dic-2026).
+        let html = r#"<html><head><title>Segunda División Profesional 2026 | Transfermarkt</title></head><body>
+        <table class="items"><tbody>
+        <tr><td><a href="/con-con-national/startseite/verein/95053/saison_id/2025"><img alt="x"></a></td>
+            <td class="hauptlink"><a href="/con-con-national/startseite/verein/95053/saison_id/2025">Concón National</a></td>
+            <td><a href="/concon-national/kader/verein/95053/saison_id/2025">28</a></td></tr>
+        <tr><td class="hauptlink"><a href="https://www.transfermarkt.com/ac-colina/startseite/verein/71953/saison_id/2025">Atlético Colina  </a></td>
+            <td><a href="/atletico-colina/kader/verein/71953/saison_id/2025">27</a></td></tr>
+        </tbody></table></body></html>"#;
+        let clubs = parse_league_clubs(html);
+        assert_eq!(clubs.len(), 2);
+        assert_eq!(clubs[0].0, "Concón National");
+        assert_eq!(clubs[0].1.verein_id, 95053);
+        assert_eq!(clubs[1].0, "Atlético Colina");
+        assert_eq!(clubs[1].1.slug, "ac-colina");
+    }
+
+    #[test]
+    fn squad_links_are_a_fallback_and_numbers_are_not_names() {
+        let html = r#"<table class="items"><tr>
+            <td><a href="/santiago-city/kader/verein/95713/saison_id/2025">Santiago City</a></td>
+            <td><a href="/santiago-city/kader/verein/95713/saison_id/2025">28</a></td></tr></table>"#;
+        let clubs = parse_league_clubs(html);
+        assert_eq!(clubs.len(), 1);
+        assert_eq!(clubs[0].0, "Santiago City");
+        assert!(parse_league_clubs("<html><title>Just a moment...</title></html>").is_empty());
+        assert_eq!(page_title("<html><title> Just a moment... </title></html>"), "Just a moment...");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs network access"]
+    async fn live_tm_league_chi3() {
+        let clubs = fetch_transfermarkt_league_clubs(
+            "https://www.transfermarkt.com/segunda-division-profesional-de-chile/startseite/wettbewerb/CHI3",
+        )
+        .await;
+        match &clubs {
+            Ok(c) => println!("{} clubes: {:?}", c.len(), c.iter().map(|x| &x.0).collect::<Vec<_>>()),
+            Err(e) => println!("ERROR: {e}"),
+        }
+        if let Ok(html) = std::fs::read_to_string(league_debug_path()) {
+            println!("--- debug ({} bytes) ---\n{}", html.len(), &html[..html.len().min(3000)]);
+        }
+        assert!(clubs.is_ok_and(|c| c.len() >= 10));
     }
 }
