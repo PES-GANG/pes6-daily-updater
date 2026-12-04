@@ -77,7 +77,7 @@ pub fn save_transfermarkt_clubs(map: &HashMap<String, TransfermarktClubRef>) {
 fn tm_cache_path(verein_id: i64) -> PathBuf {
     cache_dir()
         .join("transfermarkt")
-        .join(format!("tm_v11_{verein_id}.json"))
+        .join(format!("tm_v12_{verein_id}.json"))
 }
 
 fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<TransfermarktClubResult> {
@@ -659,6 +659,17 @@ fn parse_tm_match_report_lineup_spots(
     (None, Vec::new(), Vec::new())
 }
 
+/// Usual line (0 GK, 1 DEF, 2 MID, 3 FWD) from a Transfermarkt squad position code.
+fn usual_line_of(pos: &str) -> Option<u8> {
+    match pos {
+        "GK" => Some(0),
+        "CB" | "LB" | "RB" | "DEF" => Some(1),
+        "CDM" | "CM" | "CAM" | "LM" | "RM" | "MID" => Some(2),
+        "LW" | "RW" | "ST" | "SS" | "FWD" => Some(3),
+        _ => None,
+    }
+}
+
 /// Build a `D-M-(A)-F` formation from the Transfermarkt positions of the 10 outfield
 /// starters (codes from [`map_tm_position`]: CB/LB/RB, CDM, CM/LM/RM, CAM, LW/RW, ST/SS).
 fn formation_from_positions(codes: &[&str]) -> Option<String> {
@@ -721,7 +732,14 @@ fn build_full_tm_squad(
     kader_map: &HashMap<String, KaderExtra>,
     fix: &FixturesSummary,
     recent_starters: &HashMap<String, (usize, usize)>,
-) -> (Vec<SquadMember>, Vec<String>, Option<String>, String, u8) {
+) -> (
+    Vec<SquadMember>,
+    Vec<String>,
+    Option<String>,
+    String,
+    u8,
+    HashMap<String, String>,
+) {
     let (country, tier, table_pos, total_mv_eur) = parse_tm_club_context(stats_html);
     let club_base_ovr = compute_club_base_ovr(&country, tier, table_pos, total_mv_eur);
 
@@ -743,6 +761,7 @@ fn build_full_tm_squad(
             None,
             context_label,
             club_base_ovr as u8,
+            HashMap::new(),
         );
     };
     let Ok(num_sel) = Selector::parse("div.rn_nummer") else {
@@ -752,6 +771,7 @@ fn build_full_tm_squad(
             None,
             context_label,
             club_base_ovr as u8,
+            HashMap::new(),
         );
     };
     let Ok(name_desktop_sel) = Selector::parse("td.hauptlink span.hide-for-small a") else {
@@ -761,6 +781,7 @@ fn build_full_tm_squad(
             None,
             context_label,
             club_base_ovr as u8,
+            HashMap::new(),
         );
     };
     let Ok(name_fallback_sel) = Selector::parse("td.hauptlink a") else {
@@ -770,6 +791,7 @@ fn build_full_tm_squad(
             None,
             context_label,
             club_base_ovr as u8,
+            HashMap::new(),
         );
     };
     let Ok(inline_tr_sel) = Selector::parse("table.inline-table tr") else {
@@ -779,6 +801,7 @@ fn build_full_tm_squad(
             None,
             context_label,
             club_base_ovr as u8,
+            HashMap::new(),
         );
     };
     let Ok(flag_sel) = Selector::parse("img.flaggenrahmen") else {
@@ -788,6 +811,7 @@ fn build_full_tm_squad(
             None,
             context_label,
             club_base_ovr as u8,
+            HashMap::new(),
         );
     };
     let Ok(td_sel) = Selector::parse("td") else {
@@ -797,6 +821,7 @@ fn build_full_tm_squad(
             None,
             context_label,
             club_base_ovr as u8,
+            HashMap::new(),
         );
     };
 
@@ -1239,6 +1264,15 @@ fn build_full_tm_squad(
         m.estimated_ovr = Some(ovr.clamp(56, 92) as u8);
     }
 
+    // Transfermarkt player id -> full name (the match pitch only shows surnames).
+    let tm_names: HashMap<String, String> = rows
+        .iter()
+        .filter_map(|r| {
+            r.tm_player_id
+                .clone()
+                .map(|id| (id, r.member.player_name.clone()))
+        })
+        .collect();
     let members = rows.into_iter().map(|r| r.member).collect();
     (
         members,
@@ -1246,6 +1280,7 @@ fn build_full_tm_squad(
         captain_name,
         context_label,
         club_base_ovr as u8,
+        tm_names,
     )
 }
 
@@ -1360,7 +1395,7 @@ pub async fn fetch_transfermarkt_club(
         }
     }
 
-    let (members, last_starters, captain, context_label, club_tier_ovr) =
+    let (members, last_starters, captain, context_label, club_tier_ovr, tm_names) =
         build_full_tm_squad(&stats_html, &kader_map, &fix_summary, &recent_starters);
     if members.is_empty() {
         return None;
@@ -1382,21 +1417,26 @@ pub async fn fetch_transfermarkt_club(
         formation: f.clone(),
         players: spots.clone(),
     });
-    // Usual line from the squad (the pitch only shows surnames).
+    // The pitch only shows surnames ("Fernández" can be Nicolás or Leonardo): use the
+    // full squad name of the same Transfermarkt player id, then his usual line from the
+    // squad position (TM codes: GK, CB/LB/RB, CDM/CM/CAM/LM/RM, LW/RW/ST/SS).
     for r in [reference_lineup.as_mut(), latest_lineup.as_mut()].into_iter().flatten() {
-        for spot in r.players.iter_mut().filter(|s| s.usual_line.is_none()) {
+        for spot in r.players.iter_mut() {
+            if let Some(full) = spot
+                .source_id
+                .and_then(|id| tm_names.get(&id.to_string()))
+            {
+                spot.name = full.clone();
+            }
+            if spot.usual_line.is_some() {
+                continue;
+            }
             let key = fl_text::fold_text(&spot.name);
             let found = members.iter().find(|m| {
                 let n = fl_text::fold_text(&m.player_name);
                 n == key || n.ends_with(&format!(" {key}"))
             });
-            spot.usual_line = found.and_then(|m| match m.position.as_str() {
-                "GK" => Some(0),
-                "DEF" => Some(1),
-                "MID" => Some(2),
-                "FWD" => Some(3),
-                _ => None,
-            });
+            spot.usual_line = found.and_then(|m| usual_line_of(&m.position));
         }
     }
     let mut formation_derived = false;

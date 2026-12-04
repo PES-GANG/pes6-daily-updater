@@ -340,6 +340,17 @@ pub fn match_clubs(clubs: &[Pes6Club], catalog: &[TeamEntry]) -> Vec<MatchedClub
     matched
 }
 
+/// Folded name for matching: accents/case folded and abbreviation dots dropped, so the
+/// Option File's short names ("M. Olivera", "W. Aguerre", "Seba Britos") line up with the
+/// sources' full names (`"m olivera"`, `"w aguerre"`).
+pub fn match_key(name: &str) -> String {
+    fl_text::fold_text(name)
+        .replace(['.', ','], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Pre-indexed player table for O(1) exact/surname lookup + prefix-bucketed fuzzy fallback.
 pub struct PlayerIndex {
     pub players: Vec<IndexedPlayer>,
@@ -363,8 +374,8 @@ impl PlayerIndex {
             .into_iter()
             .filter(|p| !p.is_unused_slot())
             .map(|p| {
-                let folded_name = fl_text::fold_text(&p.name);
-                let folded_shirt = fl_text::fold_text(&p.shirt_name);
+                let folded_name = match_key(&p.name);
+                let folded_shirt = match_key(&p.shirt_name);
                 let tokens: Vec<&str> = folded_name.split_whitespace().collect();
                 let surname = tokens.last().copied().unwrap_or("").to_owned();
                 let initial = tokens.first().and_then(|t| t.chars().next());
@@ -422,10 +433,19 @@ impl PlayerIndex {
             100.0
         } else if !target_surname.is_empty() && item.surname == target_surname {
             if tokens.len() >= 2 && item_tokens.len() >= 2 {
+                let (short, long) = if item_first.len() <= target_first.len() {
+                    (item_first, target_first)
+                } else {
+                    (target_first, item_first)
+                };
                 if item_first == target_first {
                     99.0
                 } else if (item_is_initial || target_is_initial) && item.initial == target_initial {
                     94.0
+                } else if short.len() >= 3 && long.starts_with(short) {
+                    // nickname / short form: "Maxi" Olivera = "Maximiliano", "Seba" Britos =
+                    // "Sebastián", "Leo" Fernández = "Leonardo"
+                    96.0
                 } else {
                     return None;
                 }
@@ -485,7 +505,7 @@ impl PlayerIndex {
         target_club_idx: usize,
         already_claimed: &std::collections::HashSet<u16>,
     ) -> Option<u16> {
-        let target_folded = fl_text::fold_text(&member.player_name);
+        let target_folded = match_key(&member.player_name);
         if target_folded.len() < 2 {
             return None;
         }
@@ -571,5 +591,61 @@ impl PlayerIndex {
         }
 
         best.map(|(id, _)| id)
+    }
+}
+
+#[cfg(test)]
+mod short_name_tests {
+    use super::*;
+    use fl_sources::model::SquadMember;
+    use pes6_save::Pes6Player;
+
+    fn player(id: u16, name: &str, age: u8) -> Pes6Player {
+        Pes6Player {
+            id,
+            name: name.to_owned(),
+            shirt_name: String::new(),
+            age,
+            height_cm: 180,
+            weight_kg: 75,
+            nationality_id: 0,
+            nationality: String::new(),
+            left_footed: false,
+            reg_pos: pes6_save::Pes6Position::Cm,
+            positions: Vec::new(),
+            overall: 70,
+        }
+    }
+
+    fn member(name: &str, age: u32) -> SquadMember {
+        SquadMember {
+            player_name: name.to_owned(),
+            age,
+            ..SquadMember::default()
+        }
+    }
+
+    #[test]
+    fn short_names_and_nicknames_match_full_names() {
+        // Peñarol in the user's Option File (4-dic-2026)
+        let players = vec![
+            player(10, "M. Olivera", 33),
+            player(11, "W. Aguerre", 32),
+            player(12, "Seba Britos", 37),
+            player(13, "Leo Fernández", 27),
+            player(14, "N. Fernández", 26),
+            player(15, "L. Umpiérrez", 23),
+        ];
+        let clubs: HashMap<u16, usize> = players.iter().map(|p| (p.id, 5)).collect();
+        let idx = PlayerIndex::build(players, &clubs);
+        let none = std::collections::HashSet::new();
+        let m = |n: &str, a: u32| idx.match_member(&member(n, a), 5, &none);
+        assert_eq!(m("Maximiliano Olivera", 33), Some(10));
+        assert_eq!(m("Washington Aguerre", 32), Some(11));
+        assert_eq!(m("Sebastián Britos", 37), Some(12));
+        assert_eq!(m("Leonardo Fernández", 27), Some(13));
+        assert_eq!(m("Nicolás Fernández", 26), Some(14));
+        assert_eq!(m("Leandro Umpiérrez", 23), Some(15));
+        assert_eq!(m("Lucas Hernández", 30), None);
     }
 }

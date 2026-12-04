@@ -684,10 +684,47 @@ pub async fn run_update(
         }
     }
 
+    // Clubs matched on FotMob whose page has no squad (FotMob sometimes stops publishing
+    // it, e.g. Nacional of Uruguay on 4-dic-2026): say so instead of skipping silently.
+    {
+        let got: HashSet<i64> = scrape
+            .squad_snapshots
+            .iter()
+            .map(|s| s.team_id_fotmob)
+            .collect();
+        for &fm_id in &fotmob_ids {
+            if !got.contains(&fm_id) {
+                if let Some((_, name)) = club_by_fotmob.get(&fm_id) {
+                    report.warnings.push(format!(
+                        "{name}: FotMob (#{fm_id}) no publica su plantel ahora. Vincúlalo con la URL de Transfermarkt del club (en su fila) para actualizarlo."
+                    ));
+                }
+            }
+        }
+    }
+
     if scrape.squad_snapshots.is_empty() {
         report
             .warnings
             .push("No selected club returned data from FotMob or Transfermarkt.".to_owned());
+        // Still show the club's current state in the preview and keep the report.
+        if let Some(sel) = options.selected_clubs.as_ref().filter(|s| s.len() == 1) {
+            let cid = sel[0];
+            let cname = clubs
+                .get(cid)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| format!("Club #{cid}"));
+            report.club_previews.push(crate::config::ClubPreviewSnapshot {
+                club_index: cid,
+                club_name: cname,
+                formation: None,
+                source: "Sin cambios: ninguna fuente trajo datos (ver avisos)".to_owned(),
+                slots: of.club_lineup_preview(cid),
+            });
+        }
+        if let Ok(rpath) = save_report(&report.render_text()) {
+            report.report_path = Some(rpath);
+        }
         return Ok(report);
     }
 
@@ -1101,7 +1138,11 @@ pub async fn run_update(
                             usual_line: p.usual_line,
                         })
                         .collect();
-                    pes6_save::real_lineup::build_real_formation(&spots).map(|f| (r, f))
+                    pes6_save::real_lineup::build_real_formation_labeled(
+                        &spots,
+                        r.formation.as_deref(),
+                    )
+                    .map(|f| (r, f))
                 })
         } else {
             None

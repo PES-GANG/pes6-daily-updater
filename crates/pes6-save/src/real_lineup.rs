@@ -82,6 +82,17 @@ enum Band {
 /// Build the PES 6 formation for 11 starters (any order; the goalkeeper is the
 /// deepest player or the one whose usual line is 0).
 pub fn build_real_formation(spots: &[PitchSpot]) -> Option<RealFormation> {
+    build_real_formation_labeled(spots, None)
+}
+
+/// Like [`build_real_formation`], but when the source publishes the formation ("4-2-3-1")
+/// the outfield players are split into rows with exactly those sizes (by depth). Pitch
+/// drawings put players of one line at slightly different heights (Transfermarkt: the
+/// "10" a bit deeper than the wingers), which otherwise created extra rows (4-2-1-2-1).
+pub fn build_real_formation_labeled(
+    spots: &[PitchSpot],
+    label: Option<&str>,
+) -> Option<RealFormation> {
     if spots.len() != 11 {
         return None;
     }
@@ -99,17 +110,36 @@ pub fn build_real_formation(spots: &[PitchSpot]) -> Option<RealFormation> {
                 .unwrap_or(0)
         });
 
-    // Rows of outfield players by depth (a new row when the gap is > 0.05).
+    // Rows of outfield players by depth: the published formation's line sizes when there
+    // is one, otherwise a new row when the depth gap is > 0.05.
     let mut outfield: Vec<usize> = (0..11).filter(|&i| i != gk).collect();
     outfield.sort_by(|&a, &b| spots[a].depth.total_cmp(&spots[b].depth));
+    let label_sizes: Option<Vec<usize>> = label.and_then(|l| {
+        let digits: String = l.trim().chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+        let sizes: Vec<usize> = digits
+            .split('-')
+            .map(|p| p.parse::<usize>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        ((2..=5).contains(&sizes.len())
+            && sizes.iter().all(|&n| (1..=6).contains(&n))
+            && sizes.iter().sum::<usize>() == 10)
+            .then_some(sizes)
+    });
     let mut rows: Vec<Vec<usize>> = Vec::new();
-    let mut last_depth = f32::NEG_INFINITY;
-    for i in outfield {
-        if spots[i].depth - last_depth > 0.05 || rows.is_empty() {
-            rows.push(Vec::new());
+    if let Some(sizes) = label_sizes {
+        let mut it = outfield.into_iter();
+        for n in sizes {
+            rows.push(it.by_ref().take(n).collect());
         }
-        last_depth = spots[i].depth;
-        rows.last_mut()?.push(i);
+    } else {
+        let mut last_depth = f32::NEG_INFINITY;
+        for i in outfield {
+            if spots[i].depth - last_depth > 0.05 || rows.is_empty() {
+                rows.push(Vec::new());
+            }
+            last_depth = spots[i].depth;
+            rows.last_mut()?.push(i);
+        }
     }
     if rows.len() < 2 {
         return None;
@@ -450,6 +480,26 @@ mod tests {
         assert_eq!(role_of(&f, 8), 28); // right AM
         assert_eq!(role_of(&f, 9), 24); // left AM
         assert_eq!(role_of(&f, 10), 38);
+    }
+
+    #[test]
+    fn transfermarkt_pitch_with_label_keeps_the_line_of_three() {
+        // Peñarol, Transfermarkt report 5144322 (4-2-3-1): the "10" (Jaime, 0.77) is drawn
+        // a bit deeper than the wingers (0.82): without the label it became 4-2-1-2-1.
+        let p = |d: f32, s: f32, u: Option<u8>| PitchSpot { depth: d, side: s, usual_line: u };
+        let spots = vec![
+            p(0.20, 0.50, Some(0)),
+            p(0.37, 0.38, Some(1)), p(0.37, 0.62, Some(1)), p(0.39, 0.17, Some(1)), p(0.39, 0.83, Some(1)),
+            p(0.57, 0.38, Some(2)), p(0.57, 0.62, Some(2)),
+            p(0.82, 0.75, Some(2)), p(0.82, 0.25, Some(2)), p(0.77, 0.50, Some(3)),
+            p(0.97, 0.50, Some(3)),
+        ];
+        assert_eq!(build_real_formation(&spots).unwrap().label(), "4-2-1-2-1");
+        let f = build_real_formation_labeled(&spots, Some("4-2-3-1")).unwrap();
+        assert_eq!(f.label(), "4-2-3-1");
+        assert_eq!(role_of(&f, 3), 8); // LB
+        assert_eq!(role_of(&f, 4), 9); // RB
+        assert_eq!(role_of(&f, 9), 26); // the 10 in the middle
     }
 
     #[test]
