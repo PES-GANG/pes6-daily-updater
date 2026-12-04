@@ -676,7 +676,7 @@ pub(crate) fn latest_team_match_page(
         Some(Candidate {
             played_at,
             match_id: parts.fragment.parse().ok()?,
-            url: format!("https://www.fotmob.com{}", parts.path),
+            url: format!("https://www.fotmob.com/match/{}", parts.fragment),
             label: label
                 .filter(|l| is_truthy(l))
                 .map(|l| display_str(l).trim().to_owned()),
@@ -685,9 +685,8 @@ pub(crate) fn latest_team_match_page(
 
     let mut candidates = Vec::new();
     visit(data, team_id, &mut candidates);
-    candidates.sort_by(|a, b| {
-        (b.played_at, b.match_id, &b.url).cmp(&(a.played_at, a.match_id, &a.url))
-    });
+    candidates
+        .sort_by(|a, b| (b.played_at, b.match_id, &b.url).cmp(&(a.played_at, a.match_id, &a.url)));
     candidates.dedup_by(|a, b| a.match_id == b.match_id);
     candidates.into_iter().next().map(|c| (c.url, c.label))
 }
@@ -716,7 +715,9 @@ pub(crate) fn recent_team_match_pages(
                 continue;
             }
             if !matches!(
-                str_or_empty(row.get("resultString")).to_uppercase().as_str(),
+                str_or_empty(row.get("resultString"))
+                    .to_uppercase()
+                    .as_str(),
                 "W" | "D" | "L"
             ) {
                 continue;
@@ -752,7 +753,11 @@ pub(crate) fn recent_team_match_pages(
             out.push(Candidate {
                 played_at,
                 match_id,
-                url: format!("https://www.fotmob.com{}", parts.path),
+                // The `#<matchId>` fragment never reaches FotMob's server, so the path-only
+                // URL (`/matches/<a-vs-b>/<code>`) renders whichever fixture of that pairing
+                // FotMob considers current (often the same or an upcoming one). The
+                // `/match/<id>` route renders exactly this match server-side.
+                url: format!("https://www.fotmob.com/match/{match_id}"),
                 label: label
                     .filter(|l| is_truthy(l))
                     .map(|l| display_str(l).trim().to_owned()),
@@ -786,9 +791,8 @@ pub(crate) fn recent_team_match_pages(
 
     let mut candidates = Vec::new();
     visit(data, team_id, &mut candidates);
-    candidates.sort_by(|a, b| {
-        (b.played_at, b.match_id, &b.url).cmp(&(a.played_at, a.match_id, &a.url))
-    });
+    candidates
+        .sort_by(|a, b| (b.played_at, b.match_id, &b.url).cmp(&(a.played_at, a.match_id, &a.url)));
     candidates.dedup_by(|a, b| a.match_id == b.match_id);
     candidates
         .into_iter()
@@ -850,10 +854,42 @@ static NEXT_DATA_SELECTOR: LazyLock<Selector> =
 /// Extract a team's formation and starting XI from a FotMob match page.
 /// Prefers `__NEXT_DATA__` (`props.pageProps.content.lineup.{homeTeam, awayTeam}`)
 /// and falls back to the rendered summary text (`formation_from_match_page`).
+#[allow(dead_code)]
 pub(crate) fn lineup_from_match_page(
     html: &str,
     team_id: i64,
     team_names: &[String],
+) -> Option<MatchLineup> {
+    lineup_from_match_page_checked(html, team_id, team_names, None)
+}
+
+/// FotMob match id that a match page's `__NEXT_DATA__` says it rendered
+/// (`props.pageProps.general.matchId`, or `content.matchFacts.matchId`).
+fn rendered_match_id(root: &Value) -> Option<i64> {
+    let props = root.get("props")?.get("pageProps")?;
+    let candidates = [
+        props.get("general").and_then(|g| g.get("matchId")),
+        props
+            .get("content")
+            .and_then(|c| c.get("matchFacts"))
+            .and_then(|m| m.get("matchId")),
+        props.get("matchId"),
+    ];
+    candidates.into_iter().flatten().find_map(|v| match v {
+        Value::Number(n) => n.as_i64(),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    })
+}
+
+/// Like [`lineup_from_match_page`], but when `expected_match_id` is given and the
+/// page says it rendered a different match, nothing is returned (so a stale or
+/// upcoming fixture of the same pairing is never counted as a recent lineup).
+pub(crate) fn lineup_from_match_page_checked(
+    html: &str,
+    team_id: i64,
+    team_names: &[String],
+    expected_match_id: Option<i64>,
 ) -> Option<MatchLineup> {
     let known: HashSet<String> = team_names
         .iter()
@@ -865,6 +901,12 @@ pub(crate) fn lineup_from_match_page(
     if let Some(script) = document.select(&NEXT_DATA_SELECTOR).next() {
         let json_text: String = script.text().collect();
         if let Ok(root) = serde_json::from_str::<Value>(&json_text) {
+            if let (Some(expected), Some(rendered)) = (expected_match_id, rendered_match_id(&root))
+            {
+                if expected != rendered {
+                    return None;
+                }
+            }
             if let Some(lineup) = root
                 .get("props")
                 .and_then(|p| p.get("pageProps"))

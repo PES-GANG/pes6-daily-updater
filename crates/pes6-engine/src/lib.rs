@@ -4,7 +4,6 @@ pub mod config;
 pub mod matcher;
 pub mod paths;
 pub mod pipeline;
-pub mod providers;
 pub mod transfermarkt;
 
 pub use config::{ClubPreviewSnapshot, ProgressEvent, RunReport, UpdateOptions};

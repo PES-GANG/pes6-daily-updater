@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use pes6_engine::{
-    AppSettings, FotmobMatchPreview, ProgressEvent, RunReport, TransfermarktClubRef, UpdateOptions,
+    FotmobMatchPreview, ProgressEvent, RunReport, TransfermarktClubRef, UpdateOptions,
     app_data_dir, backups_dir, discover_option_files, fetch_transfermarkt_league_clubs,
-    load_manual_fotmob_ids, load_settings, load_transfermarkt_clubs, match_tm_league_to_pes6,
+    load_manual_fotmob_ids, load_transfermarkt_clubs, match_tm_league_to_pes6,
     parse_fotmob_id_input, parse_transfermarkt_club_url, preview_fotmob_matches,
-    save_manual_fotmob_ids, save_settings, save_transfermarkt_clubs,
+    save_manual_fotmob_ids, save_transfermarkt_clubs,
 };
 use pes6_save::{OptionFile, Pes6Club, Pes6LeagueClub, Pes6LeagueGroup};
 
@@ -66,8 +66,14 @@ pub struct Pes6App {
     /// Per-league status message after linking from Transfermarkt (`league_idx -> (ok, msg)`).
     league_tm_status: HashMap<usize, (bool, String)>,
     /// Background result from async league Transfermarkt link fetch.
-    league_tm_pending: Arc<Mutex<Option<(usize, Result<(usize, usize, Vec<(String, TransfermarktClubRef)>), String>)>>>,
-    settings: AppSettings,
+    league_tm_pending: Arc<
+        Mutex<
+            Option<(
+                usize,
+                Result<(usize, usize, Vec<(String, TransfermarktClubRef)>), String>,
+            )>,
+        >,
+    >,
     club_search: String,
     save_input: String,
     file_summary: Option<Result<FileSummary, String>>,
@@ -104,7 +110,6 @@ impl Pes6App {
 
         let saved_manual_ids = load_manual_fotmob_ids();
         let tm_clubs = load_transfermarkt_clubs();
-        let settings = load_settings();
         let mut app = Self {
             screen: Screen::Setup,
             options,
@@ -120,7 +125,6 @@ impl Pes6App {
             league_tm_inputs: HashMap::new(),
             league_tm_status: HashMap::new(),
             league_tm_pending: Arc::new(Mutex::new(None)),
-            settings,
             club_search: String::new(),
             save_input,
             file_summary: None,
@@ -234,8 +238,6 @@ impl Pes6App {
             }
         }
         self.options.manual_fotmob_ids = manual_fotmob_ids;
-        self.options.api_football_key = self.settings.api_football_key.trim().to_owned();
-        self.options.enable_espn = self.settings.enable_espn;
 
         let progress = Arc::new(Mutex::new(ProgressEvent {
             stage: if single_club.is_some() && preview {
@@ -657,7 +659,12 @@ fn draw_club_comparison_tooltip(
     remote_loading: bool,
 ) {
     ui.set_max_width(240.0);
-    ui.label(egui::RichText::new(header).small().strong().color(header_color));
+    ui.label(
+        egui::RichText::new(header)
+            .small()
+            .strong()
+            .color(header_color),
+    );
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         // Left: In-game PES 6 logo (unnamed_536.bin or OF emblem or real OF colors)
@@ -673,16 +680,14 @@ fn draw_club_comparison_tooltip(
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
                     let p = ui.painter();
-                    let c1 = egui::Color32::from_rgb(club.color1[0], club.color1[1], club.color1[2]);
-                    let c2 = egui::Color32::from_rgb(club.color2[0], club.color2[1], club.color2[2]);
-                    let left_half = egui::Rect::from_min_max(
-                        rect.min,
-                        egui::pos2(rect.center().x, rect.max.y),
-                    );
-                    let right_half = egui::Rect::from_min_max(
-                        egui::pos2(rect.center().x, rect.min.y),
-                        rect.max,
-                    );
+                    let c1 =
+                        egui::Color32::from_rgb(club.color1[0], club.color1[1], club.color1[2]);
+                    let c2 =
+                        egui::Color32::from_rgb(club.color2[0], club.color2[1], club.color2[2]);
+                    let left_half =
+                        egui::Rect::from_min_max(rect.min, egui::pos2(rect.center().x, rect.max.y));
+                    let right_half =
+                        egui::Rect::from_min_max(egui::pos2(rect.center().x, rect.min.y), rect.max);
                     p.rect_filled(left_half, 4.0, c1);
                     p.rect_filled(right_half, 4.0, c2);
                     p.rect_stroke(
@@ -738,12 +743,18 @@ fn draw_club_comparison_tooltip(
         });
     });
     ui.add_space(2.0);
-    ui.label(egui::RichText::new("Click para abrir en el navegador").small().weak());
+    ui.label(
+        egui::RichText::new("Click para abrir en el navegador")
+            .small()
+            .weak(),
+    );
 }
 
 /// Decode all 140 real 64x64 in-game club crests from PES 6 `unnamed_536.bin`
 /// (either unpacked in `kitserver\dat\0_text.afs\unnamed_536.bin` or packed inside `dat\0_text.afs` entry #536).
-fn discover_pes6_bin_emblems(save_path: &std::path::Path) -> HashMap<usize, (usize, usize, Vec<u8>)> {
+fn discover_pes6_bin_emblems(
+    save_path: &std::path::Path,
+) -> HashMap<usize, (usize, usize, Vec<u8>)> {
     let save_lower = save_path.to_string_lossy().to_lowercase();
     let mut game_dirs: Vec<PathBuf> = Vec::new();
 
@@ -770,7 +781,12 @@ fn discover_pes6_bin_emblems(save_path: &std::path::Path) -> HashMap<usize, (usi
             if !dir.is_dir() {
                 continue;
             }
-            if dir.join("kitserver").join("dat").join("0_text.afs").join("unnamed_536.bin").is_file()
+            if dir
+                .join("kitserver")
+                .join("dat")
+                .join("0_text.afs")
+                .join("unnamed_536.bin")
+                .is_file()
                 || dir.join("dat").join("0_text.afs").is_file()
             {
                 game_dirs.push(dir);
@@ -1082,42 +1098,15 @@ impl eframe::App for Pes6App {
                         });
                     }
 
-                    // Ranked data sources (#1 FotMob -> #2 API-Football -> #3 ESPN)
+                    // Fixed data sources (no selector): FotMob + Transfermarkt.
                     ui.add_space(4.0);
-                    egui::CollapsingHeader::new("Fuentes de datos: #1 FotMob → #2 API-Football → #3 ESPN")
-                        .id_salt("ranked_sources_panel")
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new("1. FotMob (Primary — squads, stats, 5-match modal formation, captain)")
-                                    .small()
-                                    .color(egui::Color32::from_rgb(100, 210, 120)),
-                            );
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new("2. API-Football Key (official fallback, 24h cache):")
-                                        .small(),
-                                );
-                                let resp = ui.add(
-                                    egui::TextEdit::singleline(&mut self.settings.api_football_key)
-                                        .password(true)
-                                        .desired_width(220.0)
-                                        .hint_text("Pega tu x-apisports-key (opcional)..."),
-                                );
-                                if resp.changed() {
-                                    save_settings(&self.settings);
-                                }
-                            });
-                            if ui
-                                .checkbox(
-                                    &mut self.settings.enable_espn,
-                                    "3. ESPN (keyless fallback — chi.1, South America & Europe, 12h cache)",
-                                )
-                                .changed()
-                            {
-                                save_settings(&self.settings);
-                            }
-                        });
+                    ui.label(
+                        egui::RichText::new(
+                            "Fuentes fijas: FotMob (todos los equipos) + Transfermarkt (equipos/ligas vinculados) — formación y titulares de los últimos 5 partidos",
+                        )
+                        .small()
+                        .color(egui::Color32::from_rgb(100, 210, 120)),
+                    );
 
                     // Club selector (By League or Exact Editor Order [000..139])
                     ui.add_space(6.0);

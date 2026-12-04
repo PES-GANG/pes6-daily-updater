@@ -28,7 +28,7 @@ use self::cache::{CachedLineup, TEAM_CACHE_TTL, TeamPayloadCache};
 pub use self::parse::window_disposition;
 use self::parse::{
     Disposition, extract_captain, extract_shirt_number_updates, extract_squad_snapshot,
-    extract_transfers_from_team_data, lineup_from_match_page, parse_fotmob_item,
+    extract_transfers_from_team_data, lineup_from_match_page_checked, parse_fotmob_item,
     payload_team_name, recent_team_match_pages,
 };
 use crate::dates::{DateError, DateRange, SinceDate, Window, resolve_date_range};
@@ -365,9 +365,7 @@ impl FotmobScraper {
             .and_then(|f| f.get(&key))
             .filter(|v| v.is_object())
             .cloned()
-            .ok_or_else(|| {
-                FotmobError::Incomplete(format!("{label} missing fallback['{key}']"))
-            })?;
+            .ok_or_else(|| FotmobError::Incomplete(format!("{label} missing fallback['{key}']")))?;
         Ok(cache.update(team_id, team_obj, &response, now))
     }
 
@@ -424,17 +422,27 @@ impl FotmobScraper {
                         Err(HttpError::Cancelled) => return Err(FotmobError::Cancelled),
                         Err(_) => continue,
                     };
-                    let lineup = lineup_from_match_page(&html, team_id, &visible_names);
+                    let expected_id = page_url
+                        .rsplit('/')
+                        .next()
+                        .and_then(|tail| tail.parse::<i64>().ok());
+                    let lineup =
+                        lineup_from_match_page_checked(&html, team_id, &visible_names, expected_id);
                     let (formation, starters) = lineup
                         .map(|l| (l.formation, l.starters))
                         .unwrap_or((None, Vec::new()));
-                    cache.set_lineup(
-                        team_id,
-                        &page_url,
-                        &visible_names,
-                        formation.clone(),
-                        starters.clone(),
-                    );
+                    // Only remember pages that really had a lineup: an empty parse
+                    // (page not ready yet, wrong fixture, layout change) must be retried
+                    // on the next run instead of being frozen in the cache forever.
+                    if formation.is_some() || starters.len() >= 11 {
+                        cache.set_lineup(
+                            team_id,
+                            &page_url,
+                            &visible_names,
+                            formation.clone(),
+                            starters.clone(),
+                        );
+                    }
                     (formation, starters)
                 }
             };

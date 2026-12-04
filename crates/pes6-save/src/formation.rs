@@ -3,7 +3,9 @@
 
 use crate::club::CLUB_TOTAL;
 use crate::player::{Pes6Position, compute_overall, has_position};
-use crate::squad::{CLUB_SQUAD_SIZE, club_form_squad, club_num_base, club_slot_base, normalize_club_slots};
+use crate::squad::{
+    CLUB_SQUAD_SIZE, club_form_squad, club_num_base, club_slot_base, normalize_club_slots,
+};
 
 pub const FORM_START_ADDR: usize = 677_202;
 pub const FORM_SQUAD_SIZE: usize = 364;
@@ -163,7 +165,7 @@ pub fn preset_for_formation(name: &str) -> Option<[FormationSlot; 10]> {
             s(37, 40, 41), // LCF
             s(39, 40, 63), // RCF
         ]),
-        "3-4-3" | "3-4-2-1" => Some([
+        "3-4-3" => Some([
             s(1, 12, 32),  // LCB
             s(2, 11, 52),  // CB
             s(7, 12, 72),  // RCB
@@ -211,8 +213,99 @@ pub fn preset_for_formation(name: &str) -> Option<[FormationSlot; 10]> {
             s(37, 40, 41), // LCF
             s(39, 40, 63), // RCF
         ]),
-        _ => None,
+        _ => generic_formation(&norm),
     }
+}
+
+/// Build a PES 6 formation from any `D-M-...-F` line string (e.g. `4-4-1-1`, `3-4-2-1`,
+/// `4-1-3-2`, `5-2-1-2`, `3-3-3-1`) so formations without a hand-tuned preset are still
+/// applied instead of silently leaving the club's previous (often wrong) formation.
+fn generic_formation(norm: &str) -> Option<[FormationSlot; 10]> {
+    let lines: Vec<usize> = norm
+        .split('-')
+        .map(|p| p.parse::<usize>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if !(3..=5).contains(&lines.len())
+        || lines.iter().sum::<usize>() != 10
+        || lines.iter().any(|&n| n == 0 || n > 5)
+    {
+        return None;
+    }
+    let defenders = lines[0];
+    let forwards = *lines.last()?;
+    let mids = &lines[1..lines.len() - 1];
+    if !(3..=5).contains(&defenders) || forwards > 3 {
+        return None;
+    }
+    let s = |pos_code: u8, x: u8, y: u8| FormationSlot { pos_code, x, y };
+    let mut out: Vec<FormationSlot> = Vec::with_capacity(10);
+
+    // Back line
+    match defenders {
+        3 => out.extend([s(1, 12, 32), s(2, 11, 52), s(7, 12, 72)]),
+        4 => out.extend([s(1, 11, 41), s(7, 11, 63), s(8, 15, 16), s(9, 15, 88)]),
+        _ => out.extend([
+            s(1, 12, 33),
+            s(2, 11, 52),
+            s(7, 12, 71),
+            s(15, 17, 16),
+            s(16, 17, 88),
+        ]),
+    }
+
+    // Midfield bands (deepest first): x depth and role by band.
+    let xs: &[u8] = match mids.len() {
+        1 => &[26],
+        2 => &[21, 31],
+        _ => &[20, 26, 32],
+    };
+    for (band, &k) in mids.iter().enumerate() {
+        let x = xs[band];
+        let deepest = band == 0 && mids.len() > 1;
+        let advanced = band + 1 == mids.len() && mids.len() > 1;
+        // (left, inner-left, centre, inner-right, right) codes for this band
+        let (l, il, c, ir, r) = if advanced {
+            (22u8, 24u8, 26u8, 28u8, 23u8)
+        } else if deepest && k <= 3 {
+            (10, 11, 12, 13, 14)
+        } else {
+            (22, 17, 19, 21, 23)
+        };
+        // Three-at-the-back with a 4/5-man middle line: the flank players are wing-backs.
+        let (wl, wr) = if defenders == 3 && band == 0 && k >= 4 {
+            (15, 16)
+        } else {
+            (l, r)
+        };
+        let ys: &[u8] = match k {
+            1 => &[52],
+            2 => &[41, 63],
+            3 => &[36, 52, 68],
+            4 => &[20, 42, 62, 84],
+            _ => &[18, 35, 52, 69, 86],
+        };
+        let codes: Vec<u8> = match k {
+            1 => vec![c],
+            2 => vec![il, ir],
+            3 => vec![il, c, ir],
+            4 => vec![wl, il, ir, wr],
+            _ => vec![wl, il, c, ir, wr],
+        };
+        for (code, &y) in codes.into_iter().zip(ys) {
+            // Wide players sit a little higher up the pitch.
+            let xx = if y <= 22 || y >= 82 { x + 2 } else { x };
+            out.push(s(code, xx, y));
+        }
+    }
+
+    // Front line
+    match forwards {
+        1 => out.push(s(38, 41, 52)),
+        2 => out.extend([s(37, 40, 41), s(39, 40, 63)]),
+        _ => out.extend([s(29, 37, 22), s(38, 41, 52), s(30, 37, 82)]),
+    }
+
+    <[FormationSlot; 10]>::try_from(out).ok()
 }
 
 /// Apply a real-world formation preset to a club's default formation (`abc = 0`).
@@ -309,14 +402,20 @@ pub fn optimize_club_lineup_with_starters(
     for (slot, (&pos, &y)) in target_positions.iter().zip(target_y.iter()).enumerate() {
         for (mi, &(pid, _)) in members.iter().enumerate() {
             let is_gk = has_position(data, pid, Pes6Position::Gk);
-            let reg = crate::player::Pes6Position::from_reg_code(
-                crate::player::get_stat(data, pid, crate::player::fields::REG_POS) as u8,
-            )
+            let reg = crate::player::Pes6Position::from_reg_code(crate::player::get_stat(
+                data,
+                pid,
+                crate::player::fields::REG_POS,
+            ) as u8)
             .unwrap_or(Pes6Position::Cm);
             let natural = has_position(data, pid, pos);
             let ov = i32::from(compute_overall(data, pid, pos));
             let left_footed = crate::player::get_stat(data, pid, crate::player::fields::FOOT) == 1;
-            let real_starter_bonus = if starter_set.contains(&pid) { 65 } else { 0 };
+            // Players who actually started the club's recent matches must make the XI:
+            // the bonus outweighs any position/overall difference against bench players,
+            // while position fit still decides *where* each real starter plays (and a
+            // GK is still never placed outfield, nor an outfielder in goal).
+            let real_starter_bonus = if starter_set.contains(&pid) { 1000 } else { 0 };
 
             let pos_bonus = if pos == Pes6Position::Gk {
                 if reg == Pes6Position::Gk {
@@ -457,4 +556,63 @@ pub fn optimize_club_lineup_with_starters(
         set_job(data, form_sq, JOB_CAPTAIN, 1);
     }
     true
+}
+
+#[cfg(test)]
+mod formation_preset_tests {
+    use super::*;
+
+    fn check(name: &str) -> [FormationSlot; 10] {
+        let slots = preset_for_formation(name).unwrap_or_else(|| panic!("{name} sin preset"));
+        for sl in &slots {
+            assert!(
+                (11..=43).contains(&sl.x),
+                "{name}: x fuera de rango {}",
+                sl.x
+            );
+            assert!(
+                (16..=88).contains(&sl.y),
+                "{name}: y fuera de rango {}",
+                sl.y
+            );
+            assert!(
+                sl.pos_code <= 40 && sl.pos_code != 0,
+                "{name}: código {}",
+                sl.pos_code
+            );
+        }
+        slots
+    }
+
+    #[test]
+    fn fotmob_formations_without_hand_preset_are_still_applied() {
+        for name in [
+            "4-4-1-1",
+            "4-5-1",
+            "4-3-2-1",
+            "4-1-3-2",
+            "3-4-1-2",
+            "3-5-1-1",
+            "3-3-3-1",
+            "5-2-3",
+            "5-2-1-2",
+            "3-4-2-1",
+            "4-1-2-1-2",
+            "3-1-4-1-1",
+        ] {
+            check(name);
+        }
+        assert!(preset_for_formation("4-4-3").is_none());
+        assert!(preset_for_formation("abc").is_none());
+    }
+
+    #[test]
+    fn three_four_two_one_uses_wing_backs_and_two_attacking_mids() {
+        let slots = check("3-4-2-1");
+        let lines: Vec<Pes6Position> = slots.iter().map(|s| form_pos_to_pes6(s.pos_code)).collect();
+        assert_eq!(lines.iter().filter(|p| **p == Pes6Position::Cb).count(), 3);
+        assert_eq!(lines.iter().filter(|p| **p == Pes6Position::Wb).count(), 2);
+        assert_eq!(lines.iter().filter(|p| **p == Pes6Position::Am).count(), 2);
+        assert_eq!(lines.iter().filter(|p| **p == Pes6Position::Cf).count(), 1);
+    }
 }
