@@ -104,7 +104,32 @@ fn match_starter_name(name: &str, members: &[(u16, Option<u8>, String)]) -> Opti
             return Some(with_initial[0].0);
         }
     }
-    (same_last.len() == 1).then(|| same_last[0].0)
+    if same_last.len() == 1 {
+        return Some(same_last[0].0);
+    }
+    // Compound surnames: "C. Melivilu Fuentes" (Flashscore) is "Cristián Melivilu" in
+    // the squad. Every surname token (not initials) is tried, and only a single,
+    // initial-compatible squad player is accepted.
+    let initials: Vec<char> = t
+        .iter()
+        .filter(|x| x.chars().count() == 1)
+        .filter_map(|x| x.chars().next())
+        .collect();
+    let surnames: Vec<&String> = t.iter().filter(|x| x.chars().count() >= 3).collect();
+    if same_last.is_empty() && !surnames.is_empty() && !initials.is_empty() {
+        let found: Vec<&(u16, Option<u8>, String)> = members
+            .iter()
+            .filter(|(_, _, n)| {
+                let mt = tokens(n);
+                surnames.iter().any(|s| mt.contains(s))
+                    && mt.first().and_then(|f| f.chars().next()).is_some_and(|c| initials.contains(&c))
+            })
+            .collect();
+        if found.len() == 1 {
+            return Some(found[0].0);
+        }
+    }
+    None
 }
 
 fn emit(
@@ -1585,5 +1610,34 @@ mod starter_name_tests {
         assert_eq!(match_starter_name("J. Correa", &squad), Some(12));
         assert_eq!(match_starter_name("Correa", &squad), None); // ambiguo
         assert_eq!(match_starter_name("Nadie", &squad), None);
+    }
+}
+
+#[cfg(test)]
+mod match_starter_tests {
+    use super::match_starter_name;
+
+    fn squad() -> Vec<(u16, Option<u8>, String)> {
+        [
+            (1, "Cristián Melivilu"),
+            (2, "Lucas Díaz"),
+            (3, "Gonzalo Díaz"),
+            (4, "Juan Agustín Martínez"),
+            (5, "Francisco Marchant"),
+        ]
+        .into_iter()
+        .map(|(id, n)| (id, None, n.to_owned()))
+        .collect()
+    }
+
+    #[test]
+    fn flashscore_style_names_find_the_squad_player() {
+        let s = squad();
+        assert_eq!(match_starter_name("F. Marchant", &s), Some(5));
+        assert_eq!(match_starter_name("G. Diaz", &s), Some(3));
+        assert_eq!(match_starter_name("L. Diaz", &s), Some(2));
+        assert_eq!(match_starter_name("C. Melivilu Fuentes", &s), Some(1));
+        assert_eq!(match_starter_name("J. A. Martinez", &s), Some(4));
+        assert_eq!(match_starter_name("X. Melivilu Fuentes", &s), None);
     }
 }

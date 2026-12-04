@@ -199,17 +199,23 @@ pub fn finished_matches(html: &str, team_id: &str, limit: usize) -> Vec<Finished
     rows.into_iter().take(limit).map(|(_, m)| m).collect()
 }
 
-/// `"Marchant F."` → `"F. Marchant"`; `"Mac Allister F."` → `"F. Mac Allister"`
-/// (the order the PES 6 squad matcher expects: initial first, surname last).
+/// `"Marchant F."` → `"F. Marchant"`; `"Mac Allister F."` → `"F. Mac Allister"`;
+/// `"Martinez J. A."` → `"J. A. Martinez"` (the order the PES 6 squad matcher
+/// expects: initials first, surname last).
 pub fn display_name(list_name: &str) -> String {
-    let name = list_name.trim();
-    if let Some((surname, initial)) = name.rsplit_once(' ') {
-        let bare = initial.trim_end_matches('.');
-        if bare.chars().count() == 1 && bare.chars().all(char::is_alphabetic) {
-            return format!("{bare}. {surname}");
-        }
+    let tokens: Vec<&str> = list_name.split_whitespace().collect();
+    let is_initial = |t: &str| {
+        let bare = t.trim_end_matches('.');
+        t.ends_with('.') && bare.chars().count() == 1 && bare.chars().all(char::is_alphabetic)
+    };
+    let split = tokens
+        .iter()
+        .rposition(|t| !is_initial(t))
+        .map_or(0, |i| i + 1);
+    if split == 0 || split == tokens.len() {
+        return tokens.join(" ");
     }
-    name.to_owned()
+    format!("{} {}", tokens[split..].join(" "), tokens[..split].join(" "))
 }
 
 /// The team's located XI from a `dlie2` lineup payload. The team is found by its
@@ -532,6 +538,8 @@ mod tests {
         assert_eq!(display_name("Mac Allister F."), "F. Mac Allister");
         assert_eq!(display_name("Vozinha"), "Vozinha");
         assert_eq!(display_name("Pena Jorge"), "Pena Jorge");
+        assert_eq!(display_name("Martinez J. A."), "J. A. Martinez");
+        assert_eq!(display_name("Melivilu Fuentes C."), "C. Melivilu Fuentes");
     }
 
     #[test]
