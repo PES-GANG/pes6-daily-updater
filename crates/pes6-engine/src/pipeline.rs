@@ -760,20 +760,65 @@ pub async fn run_update(
         let mut prioritized_members: Vec<&fl_sources::model::SquadMember> =
             snap.members.iter().collect();
         if prioritized_members.len() > 32 {
+            // PES 6 holds 32 players per club. Keep, in this order: the real starters of
+            // the last matches (e.g. Colo-Colo's 18-year-old Gedeón Díaz, starter but
+            // new to the OF), players already in the club, players who have played this
+            // season, then shirt numbers and age. Before, youngsters new to the OF were
+            // always the ones cut, even when they were starting.
+            let starter_keys: HashSet<String> = snap
+                .last_starters
+                .iter()
+                .map(|n| fl_text::fold_text(n))
+                .chain(
+                    snap.reference_lineup
+                        .iter()
+                        .flat_map(|r| r.players.iter().map(|p| fl_text::fold_text(&p.name))),
+                )
+                .collect();
+            let is_gk = |m: &fl_sources::model::SquadMember| {
+                m.position.eq_ignore_ascii_case("GK")
+                    || m.position.to_ascii_lowercase().contains("keeper")
+                    || m.extra_positions.iter().any(|p| p.eq_ignore_ascii_case("GK"))
+            };
             prioritized_members.sort_by_key(|m| {
+                let starter = starter_keys.contains(&fl_text::fold_text(&m.player_name));
                 let already_here = player_index
                     .match_member(m, club_idx, &claimed_players)
                     .is_some_and(|pid| current_club_ids.contains(&pid));
+                let has_played = m.rating_x100.is_some() || m.goals > 0 || m.assists > 0;
                 let has_shirt = m.shirt_number.is_some_and(|n| (1..=99).contains(&n));
                 let is_senior = m.age >= 20;
                 (
+                    std::cmp::Reverse(starter),
                     std::cmp::Reverse(already_here),
+                    std::cmp::Reverse(has_played),
                     std::cmp::Reverse(has_shirt),
                     std::cmp::Reverse(is_senior),
                     std::cmp::Reverse(m.age),
                 )
             });
+            // Always keep 3 goalkeepers (when the source lists them).
+            let kept_gk = prioritized_members[..32].iter().filter(|m| is_gk(m)).count();
+            if kept_gk < 3 {
+                let extra: Vec<&fl_sources::model::SquadMember> = prioritized_members[32..]
+                    .iter()
+                    .copied()
+                    .filter(|m| is_gk(m))
+                    .take(3 - kept_gk)
+                    .collect();
+                for gk in extra {
+                    // replace the lowest-priority outfield player in the 32
+                    if let Some(pos) = prioritized_members[..32].iter().rposition(|m| !is_gk(m)) {
+                        prioritized_members[pos] = gk;
+                    }
+                }
+            }
             prioritized_members.truncate(32);
+            let dropped = snap.members.len() - 32;
+            report.skipped_items.push(format!(
+                "{pes6_club_name}: {} jugadores en la fuente, PES 6 admite 32 — quedaron fuera {dropped} (sin minutos esta temporada primero)",
+                snap.members.len()
+            ));
         }
 
         for member in prioritized_members {
