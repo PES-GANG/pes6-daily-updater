@@ -1542,6 +1542,16 @@ pub async fn fetch_transfermarkt_league_clubs(
             }
         };
         let html_str = resp.text();
+        if is_bot_challenge(resp.status, &html_str) {
+            save_league_debug(&html_str);
+            anyhow::bail!(
+                "Transfermarkt está bloqueando el acceso automático con una verificación \
+                 anti-bots (AWS WAF, HTTP {}). No es un error del programa: Transfermarkt solo \
+                 entrega la página a navegadores. Vincula los clubes uno a uno pegando su URL \
+                 de SofaScore o Flashscore.",
+                resp.status
+            );
+        }
         if resp.status != 200 {
             last = format!("Transfermarkt respondió HTTP {}", resp.status);
             save_league_debug(&html_str);
@@ -1563,6 +1573,13 @@ pub async fn fetch_transfermarkt_league_clubs(
          Se guardó lo recibido en {} para revisarlo.",
         league_debug_path().display()
     )
+}
+
+/// Transfermarkt's AWS WAF answers bots with HTTP 202 (or 403/405) and a page that
+/// only loads `challenge.js`.
+pub fn is_bot_challenge(status: u16, html: &str) -> bool {
+    matches!(status, 202 | 403 | 405)
+        && (html.contains("awswaf") || html.contains("AwsWafIntegration") || html.contains("challenge-container"))
 }
 
 fn league_debug_path() -> PathBuf {
@@ -1906,6 +1923,9 @@ mod league_page_tests {
         assert_eq!(clubs[0].0, "Santiago City");
         assert!(parse_league_clubs("<html><title>Just a moment...</title></html>").is_empty());
         assert_eq!(page_title("<html><title> Just a moment... </title></html>"), "Just a moment...");
+        let waf = r#"<script src="https://x.token.awswaf.com/challenge.js"></script><div id="challenge-container"></div>"#;
+        assert!(is_bot_challenge(202, waf));
+        assert!(!is_bot_challenge(200, "<table class=\"items\"></table>"));
     }
 
     #[tokio::test]
