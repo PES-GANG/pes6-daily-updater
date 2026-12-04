@@ -24,9 +24,23 @@ jobs:
       - name: Build PES6DailyEdit.exe
         run: cargo build --release -p pes6-app
 
+      - name: Resolve release tag
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            # "Run workflow" (workflow_dispatch): tag from [workspace.package] version in Cargo.toml
+            v=$(grep -m1 -E '^version = "' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+            echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: target/release/PES6DailyEdit.exe
           generate_release_notes: true
