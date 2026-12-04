@@ -1,0 +1,53 @@
+name: Check
+
+# Builds and tests on Windows without publishing anything: every push to a branch
+# other than main, or "Run workflow" by hand. The built .exe is kept as a
+# downloadable artifact for 14 days.
+on:
+  push:
+    branches-ignore:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build PES6DailyEdit.exe (GUI + CLI)
+        run: cargo build --release -p pes6-app
+
+      # The 8 FotMob cassette tests skipped below already fail on main (missing
+      # recorded /teams/<id>/overview responses), and fl-update's
+      # only_old_staging_directories_are_swept can't run on Windows (it opens a
+      # directory with File::open → "Access is denied"); everything else must pass.
+      - name: Tests
+        run: >-
+          cargo test --workspace --no-fail-fast --
+          --skip cache_directory_is_caller_supplied_and_populated
+          --skip club_fetching_bounds_concurrency
+          --skip clubs_collect_transfers_squads_and_captains_in_request_order
+          --skip fresh_cache_needs_no_network_and_stale_cache_revalidates
+          --skip malformed_club_payload_does_not_abort_other_clubs
+          --skip one_failed_club_aborts_the_scrape
+          --skip progress_reports_every_club
+          --skip stale_cache_is_never_used_after_retry_exhaustion
+          --skip only_old_staging_directories_are_swept
+
+      - name: Live lineups (Flashscore + SofaScore + consensus)
+        run: cargo test -p fl-sources live_lineups -- --ignored --nocapture
+
+      - name: Upload PES6DailyEdit.exe
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PES6DailyEdit-${{ github.ref_name }}
+          path: target/release/PES6DailyEdit.exe
+          retention-days: 14

@@ -104,7 +104,32 @@ fn match_starter_name(name: &str, members: &[(u16, Option<u8>, String)]) -> Opti
             return Some(with_initial[0].0);
         }
     }
-    (same_last.len() == 1).then(|| same_last[0].0)
+    if same_last.len() == 1 {
+        return Some(same_last[0].0);
+    }
+    // Compound surnames: "C. Melivilu Fuentes" (Flashscore) is "Cristián Melivilu" in
+    // the squad. Every surname token (not initials) is tried, and only a single,
+    // initial-compatible squad player is accepted.
+    let initials: Vec<char> = t
+        .iter()
+        .filter(|x| x.chars().count() == 1)
+        .filter_map(|x| x.chars().next())
+        .collect();
+    let surnames: Vec<&String> = t.iter().filter(|x| x.chars().count() >= 3).collect();
+    if same_last.is_empty() && !surnames.is_empty() && !initials.is_empty() {
+        let found: Vec<&(u16, Option<u8>, String)> = members
+            .iter()
+            .filter(|(_, _, n)| {
+                let mt = tokens(n);
+                surnames.iter().any(|s| mt.contains(s))
+                    && mt.first().and_then(|f| f.chars().next()).is_some_and(|c| initials.contains(&c))
+            })
+            .collect();
+        if found.len() == 1 {
+            return Some(found[0].0);
+        }
+    }
+    None
 }
 
 fn emit(
@@ -590,26 +615,28 @@ pub async fn run_update(
         }
     }
 
-    // 4b. #3 Sofascore (global): recent lineups for clubs whose FotMob/Transfermarkt data
-    // has no lineup from the last matches. Runs before the last-recorded / derived
-    // formation fallbacks take effect (it overrides them when it has data).
+    // 4b. #3 Sofascore (global): located lineups of every club's last matches, a second
+    // opinion for the consensus (4c) and the only lineup source for clubs whose
+    // FotMob/Transfermarkt data has none. Requests are paced and retried; finished
+    // matches are cached on disk.
+    let mut lineup_status: HashMap<usize, String> = HashMap::new();
     if (options.formations || options.lineups) && !scrape.squad_snapshots.is_empty() {
         let mut sofa_ids = crate::sofascore::load_sofascore_teams();
         let mut ids_changed = false;
-        let pending: Vec<usize> = scrape
-            .squad_snapshots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.tactics_recent)
-            .map(|(i, _)| i)
-            .collect();
-        let total = pending.len();
-        let (mut hits, mut host_failures) = (0usize, 0usize);
-        for (n, i) in pending.into_iter().enumerate() {
-            if host_failures >= 3 && hits == 0 {
-                report.warnings.push(
-                    "SofaScore no respondió (bloqueado o sin conexión): se usaron solo FotMob y Transfermarkt.".to_owned(),
-                );
+        let events_cache = cache_dir().join("sofascore_events");
+        let total = scrape.squad_snapshots.len();
+        let (mut hits, mut consecutive_failures) = (0usize, 0usize);
+        for i in 0..total {
+            if consecutive_failures >= 3 {
+                report.warnings.push(format!(
+                    "SofaScore dejó de responder (bloqueado o sin conexión) tras {hits} club(es): \
+                     el resto usó solo FotMob/Transfermarkt. Prueba de nuevo más tarde o por grupos con --clubs."
+                ));
+                for j in i..total {
+                    lineup_status
+                        .entry(j)
+                        .or_insert_with(|| "SofaScore bloqueado en esta corrida".to_owned());
+                }
                 break;
             }
             let snap = &mut scrape.squad_snapshots[i];
@@ -620,32 +647,46 @@ pub async fn run_update(
             emit(
                 &progress,
                 "SofaScore (#3)",
-                format!("Alineaciones recientes de {pes_name} ({}/{total})...", n + 1),
-                n + 1,
+                format!("Alineaciones recientes de {pes_name} ({}/{total})...", i + 1),
+                i + 1,
                 total,
             );
             let key = pes_name.trim().to_lowercase();
             let team_id = match sofa_ids.get(&key).copied() {
                 Some(id) if id > 0 => Some(id),
-                Some(_) => None, // explicitly unlinked
+                Some(_) => {
+                    lineup_status.insert(i, "desvinculado de SofaScore a mano".to_owned());
+                    None
+                }
                 None => {
                     let mut found = None;
-                    for q in [snap.club_name.as_str(), pes_name.as_str()] {
-                        match fl_sources::sofascore_lineups::find_team(&http, q).await {
+                    let mut failed = false;
+                    for q in fl_sources::sofascore_lineups::search_queries(&[
+                        snap.club_name.as_str(),
+                        pes_name.as_str(),
+                    ]) {
+                        match fl_sources::sofascore_lineups::find_team(&http, &q).await {
                             Ok(Some((id, _))) => {
                                 found = Some(id);
                                 break;
                             }
                             Ok(None) => {}
                             Err(_) => {
-                                host_failures += 1;
+                                failed = true;
                                 break;
                             }
                         }
                     }
-                    if let Some(id) = found {
-                        sofa_ids.insert(key.clone(), id);
-                        ids_changed = true;
+                    if found.is_some() {
+                        // Saved below, once its lineups fit the squad.
+                    } else if failed {
+                        consecutive_failures += 1;
+                        lineup_status.insert(i, "SofaScore no respondió".to_owned());
+                    } else {
+                        lineup_status.insert(
+                            i,
+                            "no encontrado en SofaScore (pega la URL del club de SofaScore o Flashscore en la GUI)".to_owned(),
+                        );
                     }
                     found
                 }
@@ -653,34 +694,229 @@ pub async fn run_update(
             let Some(team_id) = team_id else {
                 continue;
             };
-            match fl_sources::sofascore_lineups::recent_tactics(&http, team_id, 5).await {
+            let auto_found = !sofa_ids.contains_key(&key);
+            match fl_sources::sofascore_lineups::recent_tactics(&http, team_id, 5, Some(&events_cache))
+                .await
+            {
                 Ok(Some(t)) => {
-                    let mut used = false;
-                    if let Some(f) = t.formation.clone() {
-                        snap.formation = Some(f);
-                        snap.formation_source_url = t.source_url.clone();
-                        used = true;
+                    consecutive_failures = 0;
+                    let squad: Vec<String> = snap.members.iter().map(|m| m.player_name.clone()).collect();
+                    if auto_found
+                        && !fl_sources::lineup_consensus::lineups_fit_squad(&t.lineups, &squad)
+                    {
+                        lineup_status.insert(
+                            i,
+                            "SofaScore encontró un homónimo con otro plantel (pega la URL del club)".to_owned(),
+                        );
+                        continue;
                     }
-                    if t.starters.len() >= 9 {
-                        snap.last_starters = t.starters.clone();
-                        used = true;
+                    if auto_found {
+                        sofa_ids.insert(key.clone(), team_id);
+                        ids_changed = true;
                     }
-                    if used {
-                        snap.tactics_recent = true;
-                        hits += 1;
-                        report.sources_summary.push(format!(
-                            "SofaScore (#3): {pes_name} — {} ({} partido(s) con alineación)",
-                            t.formation.as_deref().unwrap_or("sin formación"),
-                            t.matches_with_lineup
-                        ));
+                    hits += 1;
+                    snap.lineup_candidates.extend(t.lineups.iter().cloned());
+                    // Without a recent lineup elsewhere, SofaScore's names still help
+                    // even when no XI could be located.
+                    if !snap.tactics_recent {
+                        if let Some(f) = t.formation.clone() {
+                            snap.formation = Some(f);
+                            snap.formation_source_url = t.source_url.clone();
+                            snap.tactics_recent = true;
+                        }
+                        if t.starters.len() >= 9 {
+                            snap.last_starters = t.starters.clone();
+                            snap.tactics_recent = true;
+                        }
+                    }
+                    if t.failed_matches > 0 {
+                        lineup_status.insert(
+                            i,
+                            format!("SofaScore: {} partido(s) no se pudieron bajar", t.failed_matches),
+                        );
                     }
                 }
-                Ok(None) => {}
-                Err(_) => host_failures += 1,
+                Ok(None) => {
+                    consecutive_failures = 0;
+                    lineup_status.insert(i, "SofaScore no tiene alineaciones de sus últimos partidos".to_owned());
+                }
+                Err(e) if e == "cancelled" => break,
+                Err(_) => {
+                    consecutive_failures += 1;
+                    lineup_status.insert(i, "SofaScore no respondió".to_owned());
+                }
             }
         }
         if ids_changed {
             crate::sofascore::save_sofascore_teams(&sofa_ids);
+        }
+        if hits > 0 {
+            report
+                .sources_summary
+                .push(format!("SofaScore (#3): alineaciones de {hits} club(es)"));
+        }
+    }
+
+    // 4b2. #4 Flashscore (global): located lineups with explicit rows (formation lines),
+    // a third opinion for the consensus. Same pacing / caching / failure rules.
+    if (options.formations || options.lineups) && !scrape.squad_snapshots.is_empty() {
+        let mut fs_links = crate::flashscore::load_flashscore_teams();
+        let mut links_changed = false;
+        let fs_cache = cache_dir().join("flashscore_events");
+        let total = scrape.squad_snapshots.len();
+        let (mut hits, mut consecutive_failures) = (0usize, 0usize);
+        for i in 0..total {
+            if consecutive_failures >= 3 {
+                report.warnings.push(format!(
+                    "Flashscore dejó de responder (bloqueado o sin conexión) tras {hits} club(es): \
+                     el resto se votó sin Flashscore."
+                ));
+                break;
+            }
+            let snap = &mut scrape.squad_snapshots[i];
+            let pes_name = club_by_fotmob
+                .get(&snap.team_id_fotmob)
+                .map(|(_, n)| n.clone())
+                .unwrap_or_else(|| snap.club_name.clone());
+            emit(
+                &progress,
+                "Flashscore (#4)",
+                format!("Alineaciones recientes de {pes_name} ({}/{total})...", i + 1),
+                i + 1,
+                total,
+            );
+            let key = pes_name.trim().to_lowercase();
+            let squad: Vec<String> = snap.members.iter().map(|m| m.player_name.clone()).collect();
+            // A saved link (validated when found, or pasted by hand) is used as is;
+            // otherwise every name match is tried until one fits the squad.
+            let (candidates, from_search): (Vec<fl_sources::flashscore_lineups::FlashscoreTeam>, bool) =
+                match fs_links.get(&key) {
+                    Some(link) if link.is_empty() => (Vec::new(), false), // unlinked by hand
+                    Some(link) => (
+                        fl_sources::flashscore_lineups::FlashscoreTeam::from_link(link)
+                            .into_iter()
+                            .collect(),
+                        false,
+                    ),
+                    None => {
+                        let mut all: Vec<fl_sources::flashscore_lineups::FlashscoreTeam> = Vec::new();
+                        for q in fl_sources::sofascore_lineups::search_queries(&[
+                            snap.club_name.as_str(),
+                            pes_name.as_str(),
+                        ]) {
+                            match fl_sources::flashscore_lineups::find_teams(&http, &q).await {
+                                Ok(found) => {
+                                    for t in found {
+                                        if !all.iter().any(|a| a.id == t.id) {
+                                            all.push(t);
+                                        }
+                                    }
+                                }
+                                Err(_) => {
+                                    consecutive_failures += 1;
+                                    break;
+                                }
+                            }
+                        }
+                        all.truncate(3);
+                        (all, true)
+                    }
+                };
+            let mut homonym = false;
+            for team in candidates {
+                match fl_sources::flashscore_lineups::recent_lineups(&http, &team, 5, Some(&fs_cache)).await {
+                    Ok(found) => {
+                        consecutive_failures = 0;
+                        if from_search
+                            && !fl_sources::lineup_consensus::lineups_fit_squad(&found.lineups, &squad)
+                        {
+                            homonym = true;
+                            continue;
+                        }
+                        if from_search {
+                            fs_links.insert(key.clone(), team.link());
+                            links_changed = true;
+                        }
+                        if !found.lineups.is_empty() {
+                            hits += 1;
+                            // Flashscore found a lineup SofaScore couldn't: the club's note no
+                            // longer explains a missing lineup.
+                            if snap.lineup_candidates.is_empty() {
+                                lineup_status.remove(&i);
+                            }
+                            snap.lineup_candidates.extend(found.lineups);
+                        }
+                        homonym = false;
+                        break;
+                    }
+                    Err(e) if e == "cancelled" => break,
+                    Err(_) => {
+                        consecutive_failures += 1;
+                        break;
+                    }
+                }
+            }
+            if homonym && snap.lineup_candidates.is_empty() {
+                lineup_status.insert(
+                    i,
+                    "Flashscore solo tiene homónimos con otro plantel (pega la URL del club)".to_owned(),
+                );
+            }
+        }
+        if links_changed {
+            crate::flashscore::save_flashscore_teams(&fs_links);
+        }
+        if hits > 0 {
+            report
+                .sources_summary
+                .push(format!("Flashscore (#4): alineaciones de {hits} club(es)"));
+        }
+    }
+
+    // 4c. Consensus: vote every source's located XIs of the same matches into one
+    // reference / latest lineup per club, and say per club how much the sources agree.
+    if options.formations || options.lineups {
+        for (i, snap) in scrape.squad_snapshots.iter_mut().enumerate() {
+            let pes_name = club_by_fotmob
+                .get(&snap.team_id_fotmob)
+                .map(|(_, n)| n.clone())
+                .unwrap_or_else(|| snap.club_name.clone());
+            match fl_sources::lineup_consensus::reconcile(&snap.lineup_candidates) {
+                Some(c) => {
+                    let multi_source = c.matches.iter().any(|m| m.sources.len() >= 2);
+                    if c.reference.is_some() {
+                        snap.reference_lineup = c.reference.clone();
+                        snap.latest_lineup = c.latest.clone();
+                        snap.tactics_recent = true;
+                    }
+                    if let (Some(f), true) = (c.formation.clone(), multi_source || snap.formation.is_none()) {
+                        snap.formation = Some(f);
+                        if let Some(r) = &c.reference {
+                            snap.formation_source_url = r.match_url.clone();
+                        }
+                    }
+                    let mut line = format!("Alineación {pes_name}: {}", c.summary());
+                    if let Some(note) = lineup_status.get(&i) {
+                        line.push_str(&format!(" · {note}"));
+                    }
+                    report.sources_summary.push(line);
+                }
+                None if snap.reference_lineup.is_none() => {
+                    let why = lineup_status
+                        .get(&i)
+                        .cloned()
+                        .unwrap_or_else(|| "ninguna fuente publicó alineaciones de sus últimos partidos".to_owned());
+                    let fallback = if snap.tactics_recent {
+                        "se usan la formación y los titulares sin ubicación"
+                    } else {
+                        "se usa la última formación registrada o una derivada del plantel"
+                    };
+                    report
+                        .warnings
+                        .push(format!("{pes_name}: sin alineación ubicada — {why}; {fallback}."));
+                }
+                None => {}
+            }
         }
     }
 
@@ -1374,5 +1610,34 @@ mod starter_name_tests {
         assert_eq!(match_starter_name("J. Correa", &squad), Some(12));
         assert_eq!(match_starter_name("Correa", &squad), None); // ambiguo
         assert_eq!(match_starter_name("Nadie", &squad), None);
+    }
+}
+
+#[cfg(test)]
+mod match_starter_tests {
+    use super::match_starter_name;
+
+    fn squad() -> Vec<(u16, Option<u8>, String)> {
+        [
+            (1, "Cristián Melivilu"),
+            (2, "Lucas Díaz"),
+            (3, "Gonzalo Díaz"),
+            (4, "Juan Agustín Martínez"),
+            (5, "Francisco Marchant"),
+        ]
+        .into_iter()
+        .map(|(id, n)| (id, None, n.to_owned()))
+        .collect()
+    }
+
+    #[test]
+    fn flashscore_style_names_find_the_squad_player() {
+        let s = squad();
+        assert_eq!(match_starter_name("F. Marchant", &s), Some(5));
+        assert_eq!(match_starter_name("G. Diaz", &s), Some(3));
+        assert_eq!(match_starter_name("L. Diaz", &s), Some(2));
+        assert_eq!(match_starter_name("C. Melivilu Fuentes", &s), Some(1));
+        assert_eq!(match_starter_name("J. A. Martinez", &s), Some(4));
+        assert_eq!(match_starter_name("X. Melivilu Fuentes", &s), None);
     }
 }

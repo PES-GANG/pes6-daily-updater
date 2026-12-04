@@ -1407,20 +1407,21 @@ pub async fn fetch_transfermarkt_club(
         .iter()
         .find(|(_, _, f, _)| fix_summary.modal_formation.is_some() && f == &fix_summary.modal_formation)
         .or_else(|| located.first())
-        .map(|(_, url, f, spots)| fl_sources::model::RealLineup {
-            match_url: url.clone(),
-            formation: f.clone(),
-            players: spots.clone(),
-        });
-    let mut latest_lineup = located.first().map(|(_, url, f, spots)| fl_sources::model::RealLineup {
-        match_url: url.clone(),
-        formation: f.clone(),
-        players: spots.clone(),
-    });
+        .map(|(_, url, f, spots)| tm_lineup(url, f, spots));
+    let mut latest_lineup = located.first().map(|(_, url, f, spots)| tm_lineup(url, f, spots));
+    // Every located XI (newest first) for the cross-source consensus.
+    let mut lineup_candidates: Vec<fl_sources::model::RealLineup> = located
+        .iter()
+        .map(|(_, url, f, spots)| tm_lineup(url, f, spots))
+        .collect();
     // The pitch only shows surnames ("Fernández" can be Nicolás or Leonardo): use the
     // full squad name of the same Transfermarkt player id, then his usual line from the
     // squad position (TM codes: GK, CB/LB/RB, CDM/CM/CAM/LM/RM, LW/RW/ST/SS).
-    for r in [reference_lineup.as_mut(), latest_lineup.as_mut()].into_iter().flatten() {
+    for r in [reference_lineup.as_mut(), latest_lineup.as_mut()]
+        .into_iter()
+        .flatten()
+        .chain(lineup_candidates.iter_mut())
+    {
         for spot in r.players.iter_mut() {
             if let Some(full) = spot
                 .source_id
@@ -1485,6 +1486,7 @@ pub async fn fetch_transfermarkt_club(
             tactics_recent,
             reference_lineup,
             latest_lineup,
+            lineup_candidates,
         },
         captain,
         context_label,
@@ -1621,6 +1623,23 @@ pub fn match_tm_league_to_pes6(
     }
 
     matched
+}
+
+/// A located Transfermarkt match report as a consensus candidate (no match day:
+/// paired with other sources by shared starters).
+fn tm_lineup(
+    url: &str,
+    formation: &Option<String>,
+    spots: &[fl_sources::model::LineupSpot],
+) -> fl_sources::model::RealLineup {
+    fl_sources::model::RealLineup {
+        match_url: url.to_owned(),
+        formation: formation.clone(),
+        players: spots.to_vec(),
+        source: "Transfermarkt".to_owned(),
+        match_date: None,
+        measured: true,
+    }
 }
 
 #[cfg(test)]

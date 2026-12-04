@@ -29,7 +29,7 @@ pub use self::parse::window_disposition;
 use self::parse::{
     Disposition, extract_captain, extract_shirt_number_updates, extract_squad_snapshot,
     extract_transfers_from_team_data, lineup_from_match_page_checked, parse_fotmob_item,
-    payload_team_name, recent_team_match_pages,
+    payload_team_name, recent_team_match_pages_dated,
 };
 use crate::dates::{DateError, DateRange, SinceDate, Window, resolve_date_range};
 use crate::http::{HttpClient, HttpError, Request, Response, RetryPolicy};
@@ -385,16 +385,17 @@ impl FotmobScraper {
             Vec<String>,
             Option<crate::model::RealLineup>,
             Option<crate::model::RealLineup>,
+            Vec<crate::model::RealLineup>,
         )>,
         FotmobError,
     > {
-        let pages = recent_team_match_pages(data, team_id, 5);
+        let pages = recent_team_match_pages_dated(data, team_id, 5);
         if pages.is_empty() {
             return Ok(None);
         }
         let details = data.get("details");
         let mut names: Vec<String> = vec![team_name.to_owned()];
-        for (_, match_team_name) in &pages {
+        for (_, match_team_name, _) in &pages {
             if let Some(n) = match_team_name {
                 names.push(n.clone());
             }
@@ -416,9 +417,11 @@ impl FotmobScraper {
         // (match index, page url, formation, spots) for every match with a full located XI
         let mut located: Vec<(usize, String, Option<String>, Vec<crate::model::LineupSpot>)> =
             Vec::new();
+        let mut dates: Vec<chrono::NaiveDate> = Vec::new();
         let mut starter_counts: std::collections::HashMap<String, (usize, usize, String)> =
             std::collections::HashMap::new();
-        for (match_idx, (page_url, _)) in pages.into_iter().enumerate() {
+        for (match_idx, (page_url, _, played_on)) in pages.into_iter().enumerate() {
+            dates.push(played_on);
             let (formation, starters, spots) = match cache.lineup(team_id, &page_url, &visible_names) {
                 CachedLineup::Known {
                     formation,
@@ -519,21 +522,30 @@ impl FotmobScraper {
         // Reference XI: the most recent match played with the usual (modal) formation;
         // without a formation label, the most recent located lineup.
         located.sort_by_key(|(idx, _, _, _)| *idx);
+        let located_lineup = |idx: usize,
+                              url: &String,
+                              f: &Option<String>,
+                              spots: &Vec<crate::model::LineupSpot>| crate::model::RealLineup {
+            match_url: url.clone(),
+            formation: f.clone(),
+            players: spots.clone(),
+            source: "FotMob".to_owned(),
+            match_date: dates.get(idx).copied(),
+            measured: true,
+        };
         let reference = located
             .iter()
             .find(|(_, _, f, _)| formation.is_some() && f == &formation)
             .or_else(|| located.first())
-            .map(|(_, url, f, spots)| crate::model::RealLineup {
-                match_url: url.clone(),
-                formation: f.clone(),
-                players: spots.clone(),
-            });
-        let latest = located.first().map(|(_, url, f, spots)| crate::model::RealLineup {
-            match_url: url.clone(),
-            formation: f.clone(),
-            players: spots.clone(),
-        });
-        Ok(Some((formation, source_url, top_starters, reference, latest)))
+            .map(|(idx, url, f, spots)| located_lineup(*idx, url, f, spots));
+        let latest = located
+            .first()
+            .map(|(idx, url, f, spots)| located_lineup(*idx, url, f, spots));
+        let candidates: Vec<crate::model::RealLineup> = located
+            .iter()
+            .map(|(idx, url, f, spots)| located_lineup(*idx, url, f, spots))
+            .collect();
+        Ok(Some((formation, source_url, top_starters, reference, latest, candidates)))
     }
 
     async fn fetch_club(&self, run: &ClubRun<'_>, team_id: i64) -> Result<ClubResult, FotmobError> {
@@ -575,8 +587,11 @@ impl FotmobScraper {
         } else {
             None
         };
-        if let Some((formation, source_url, starters, reference, latest)) = recent_tactics {
+        if let Some((formation, source_url, starters, reference, latest, candidates)) =
+            recent_tactics
+        {
             snapshot.latest_lineup = latest;
+            snapshot.lineup_candidates = candidates;
             if reference.is_some() {
                 snapshot.reference_lineup = reference;
                 snapshot.tactics_recent = true;

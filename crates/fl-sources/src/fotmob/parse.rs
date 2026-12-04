@@ -464,6 +464,7 @@ pub(crate) fn extract_squad_snapshot(data: &Value, team_id: i64, team_name: &str
         tactics_recent: false,
         reference_lineup: None,
         latest_lineup: None,
+        lineup_candidates: Vec::new(),
     }
 }
 
@@ -696,11 +697,25 @@ pub(crate) fn latest_team_match_page(
 
 /// Up to `limit` most recent finished match pages for a team (`teamForm` rows),
 /// ordered from newest to oldest, deduplicated by match ID.
+#[allow(dead_code)] // kept for tests; the scraper uses the dated variant
 pub(crate) fn recent_team_match_pages(
     data: &Value,
     team_id: i64,
     limit: usize,
 ) -> Vec<(String, Option<String>)> {
+    recent_team_match_pages_dated(data, team_id, limit)
+        .into_iter()
+        .map(|(url, label, _)| (url, label))
+        .collect()
+}
+
+/// [`recent_team_match_pages`] with each match's UTC day, to pair the same match
+/// across sources ([`crate::lineup_consensus`]).
+pub(crate) fn recent_team_match_pages_dated(
+    data: &Value,
+    team_id: i64,
+    limit: usize,
+) -> Vec<(String, Option<String>, chrono::NaiveDate)> {
     struct Candidate {
         played_at: DateTime<Utc>,
         match_id: i64,
@@ -800,7 +815,7 @@ pub(crate) fn recent_team_match_pages(
     candidates
         .into_iter()
         .take(limit)
-        .map(|c| (c.url, c.label))
+        .map(|c| (c.url, c.label, c.played_at.date_naive()))
         .collect()
 }
 
