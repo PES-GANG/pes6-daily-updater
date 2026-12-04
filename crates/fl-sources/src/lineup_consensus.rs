@@ -89,23 +89,23 @@ impl ClubConsensus {
     }
 
     /// One line for the run report, e.g.
-    /// `4-2-3-1 · FotMob+SofaScore coinciden en 3/5 partidos · 1 jugador en duda (Pérez)`.
+    /// `4-2-3-1 · FotMob+Flashscore agree on 3/5 matches · 1 player in doubt (Pérez)`.
     pub fn summary(&self) -> String {
-        let formation = self.formation.as_deref().unwrap_or("sin formación");
+        let formation = self.formation.as_deref().unwrap_or("no formation");
         let total = self.matches.len();
         let shared = self.matches.iter().filter(|m| m.sources.len() >= 2).count();
         let sources = self.sources().join("+");
         let mut line = if shared > 0 {
-            format!("{formation} · {sources} coinciden en {shared}/{total} partido(s)")
+            format!("{formation} · {sources} agree on {shared}/{total} match(es)")
         } else {
-            format!("{formation} · solo {sources} ({total} partido(s), sin confirmar)")
+            format!("{formation} · {sources} only ({total} match(es), unconfirmed)")
         };
         if let Some(reference) = self.reference_match() {
             match reference.disputed.len() {
                 0 => {}
-                1 => line.push_str(&format!(" · 1 jugador en duda ({})", reference.disputed[0])),
+                1 => line.push_str(&format!(" · 1 player in doubt ({})", reference.disputed[0])),
                 n => line.push_str(&format!(
-                    " · {n} jugadores en duda ({})",
+                    " · {n} players in doubt ({})",
                     reference.disputed.join(", ")
                 )),
             }
@@ -566,7 +566,7 @@ mod tests {
         // The most reliable source's spelling is kept.
         assert!(m.lineup.players.iter().any(|p| p.name == "Óscar Opazo"));
         assert_eq!(c.formation.as_deref(), Some("4-3-3"));
-        assert!(c.summary().contains("FotMob+SofaScore coinciden en 1/1"));
+        assert!(c.summary().contains("FotMob+SofaScore agree on 1/1"));
     }
 
     #[test]
@@ -596,7 +596,7 @@ mod tests {
         assert_eq!(m.disputed, vec!["Mauricio Isla"]);
         let isla = m.lineup.players.iter().find(|p| p.name == "Mauricio Isla").unwrap();
         assert!((isla.depth - 0.25).abs() < 0.01 && (isla.side - 0.1).abs() < 0.01);
-        assert!(c.summary().contains("1 jugador en duda (Mauricio Isla)"));
+        assert!(c.summary().contains("1 player in doubt (Mauricio Isla)"));
     }
 
     #[test]
@@ -619,7 +619,7 @@ mod tests {
         b.formation = Some("4-4-2".to_owned());
         let c = reconcile(&[a, b]).unwrap();
         assert_eq!(c.matches.len(), 2, "never merges two matches of one source");
-        assert!(c.summary().contains("solo SofaScore"));
+        assert!(c.summary().contains("SofaScore only"));
         assert_eq!(c.latest.unwrap().match_date, NaiveDate::from_ymd_opt(2026, 11, 29));
     }
 

@@ -1706,7 +1706,7 @@ mod waf_tests {
             Ok(r) => {
                 let body = r.text();
                 println!(
-                    "HTTP {} · {} bytes · desafío anti-bots: {} · tabla de plantel: {}",
+                    "HTTP {} · {} bytes · anti-bot challenge: {} · squad table: {}",
                     r.status,
                     body.len(),
                     is_bot_challenge(r.status, &body),

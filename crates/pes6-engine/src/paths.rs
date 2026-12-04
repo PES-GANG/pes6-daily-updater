@@ -43,7 +43,7 @@ pub fn settings_path() -> PathBuf {
 /// nothing to choose anymore; old `api_football_key` / `enable_espn` keys in an existing
 /// `settings.json` are ignored on load.
 pub struct AppSettings {
-    /// Last choice of "formación habitual" / "último partido".
+    /// Last choice of "usual formation" / "last match".
     #[serde(default)]
     pub formation_mode: crate::config::FormationMode,
     /// Where new players go (safe slots or also 4784–4999 with ml5000).

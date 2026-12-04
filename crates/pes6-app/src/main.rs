@@ -19,7 +19,7 @@ use pes6_save::OptionFile;
 #[command(
     name = "PES6DailyEdit",
     version,
-    about = "Actualizador diario de plantillas, datos de jugadores y formaciones para PES 6"
+    about = "Daily updater for PES 6 squads, player data and formations"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -28,39 +28,39 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Ejecutar actualización desde línea de comandos
+    /// Run an update from the command line
     Run {
-        /// Ruta al archivo KONAMI-WIN32PES6OPT (si se omite, se autodetecta)
+        /// Path to the KONAMI-WIN32PES6OPT file (auto-detected when omitted)
         #[arg(short, long)]
         save: Option<PathBuf>,
-        /// Modo vista previa (no guarda cambios en el Option File)
+        /// Preview mode (no changes are written to the Option File)
         #[arg(long)]
         preview: bool,
-        /// No crear jugadores faltantes en slots libres
+        /// Don't create missing players in free slots
         #[arg(long)]
         no_create: bool,
-        /// No ajustar stats de jugadores existentes desde FotMob
+        /// Don't adjust existing players' stats from FotMob
         #[arg(long)]
         no_stats: bool,
-        /// Lista separada por comas de equipos puntuales a actualizar (ej: "Colo-Colo,Real Madrid")
+        /// Comma-separated list of specific teams to update (e.g. "Colo-Colo,Real Madrid")
         #[arg(long)]
         clubs: Option<String>,
-        /// IDs manuales de FotMob por club (ej: "Provincial Ovalle=123456,Colo-Colo=7815")
+        /// Manual FotMob IDs per club (e.g. "Provincial Ovalle=123456,Colo-Colo=7815")
         #[arg(long)]
         fotmob_id: Option<String>,
-        /// Limitar cantidad de clubes a procesar (útil para pruebas rápidas)
+        /// Limit how many clubs are processed (handy for quick tests)
         #[arg(long)]
         max_clubs: Option<usize>,
-        /// Copiar el once y la formación del último partido (por defecto: formación habitual
-        /// de los últimos 5 partidos)
-        #[arg(long)]
-        ultimo_partido: bool,
-        /// Crear jugadores nuevos también en los cupos vacíos 4784–4999 (solo con PES6.exe
-        /// parchado con ml5000)
-        #[arg(long)]
-        usar_ids_4784: bool,
+        /// Copy the XI and formation of the last match (default: usual formation of the
+        /// last 5 matches)
+        #[arg(long, alias = "ultimo-partido")]
+        last_match: bool,
+        /// Also create new players in the empty slots 4784–4999 (only with a PES6.exe
+        /// patched with ml5000)
+        #[arg(long, alias = "usar-ids-4784")]
+        use_ids_4784: bool,
     },
-    /// Inspeccionar un PES 6 Option File (clubes, jugadores, slots libres)
+    /// Inspect a PES 6 Option File (clubs, players, free slots)
     Inspect {
         #[arg(short, long)]
         save: PathBuf,
@@ -134,7 +134,7 @@ fn main() -> Result<()> {
                             format!("✓ FotMob #{}", m.fotmob_id)
                         }
                     } else {
-                        "⚠ Sin FotMob".to_owned()
+                        "⚠ No FotMob".to_owned()
                     };
                     println!(
                         "  [{:03}] {:<32} ({:<3}) — {:>2} jug.  [{}]",
@@ -152,13 +152,13 @@ fn main() -> Result<()> {
             clubs,
             fotmob_id,
             max_clubs,
-            ultimo_partido,
-            usar_ids_4784,
+            last_match,
+            use_ids_4784,
         }) => {
             let save_path = save
                 .or_else(|| discover_option_files().into_iter().next())
                 .ok_or_else(|| {
-                    anyhow::anyhow!("No se encontró KONAMI-WIN32PES6OPT; usa --save <ruta>")
+                    anyhow::anyhow!("KONAMI-WIN32PES6OPT not found; use --save <path>")
                 })?;
 
             let of = OptionFile::load(&save_path)?;
@@ -203,7 +203,7 @@ fn main() -> Result<()> {
                     }
                 }
                 if ids.is_empty() {
-                    anyhow::bail!("Ningún club del Option File coincide con --clubs \"{filter}\"");
+                    anyhow::bail!("No Option File club matches --clubs \"{filter}\"");
                 }
                 Some(ids)
             } else {
@@ -218,12 +218,12 @@ fn main() -> Result<()> {
                 selected_clubs,
                 manual_fotmob_ids,
                 max_clubs,
-                formation_mode: if ultimo_partido {
+                formation_mode: if last_match {
                     pes6_engine::FormationMode::LastMatch
                 } else {
                     pes6_engine::FormationMode::Usual
                 },
-                new_player_ids: if usar_ids_4784 {
+                new_player_ids: if use_ids_4784 {
                     pes6_engine::NewPlayerIds::UnusedIds
                 } else {
                     pes6_engine::NewPlayerIds::SafeSlots

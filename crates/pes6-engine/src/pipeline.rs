@@ -46,7 +46,7 @@ pub fn preview_fotmob_matches(clubs: &[pes6_save::Pes6Club]) -> HashMap<usize, F
         .map(|m| {
             let needs_review = m.needs_review();
             let reason = match m.match_kind {
-                ClubMatchKind::Exact => "coincidencia exacta".to_owned(),
+                ClubMatchKind::Exact => "exact match".to_owned(),
                 ClubMatchKind::Normalized => "name / alias normalization".to_owned(),
                 ClubMatchKind::Fuzzy => format!("fuzzy match ({:.0}%)", m.score),
             };
@@ -511,7 +511,7 @@ pub async fn run_update(
             && !ai_store.clubs.contains_key(&c.index)
         {
             report.warnings.push(format!(
-                "{}: sin FotMob, Transfermarkt ni datos de IA — vincúlalo o importa sus datos con el prompt de IA",
+                "{}: no FotMob, Transfermarkt or AI data — link it or import its data with the AI prompt",
                 c.name
             ));
         }
@@ -611,8 +611,8 @@ pub async fn run_update(
                 tm_hits += 1;
             } else {
                 report.warnings.push(format!(
-                    "{club_name}: Transfermarkt no entregó datos (probablemente su bloqueo anti-bots) — \
-                     usa el botón IA de este club para importar su plantel"
+                    "{club_name}: Transfermarkt returned no data (probably its anti-bot wall) — \
+                     use this club's AI button to import its squad"
                 ));
             }
         }
@@ -641,7 +641,7 @@ pub async fn run_update(
             }
             if covered.contains(&c.index) {
                 report.sources_summary.push(format!(
-                    "IA: {} tiene datos importados, pero se usó FotMob/Transfermarkt (tienen prioridad)",
+                    "AI: {} has imported data, but FotMob/Transfermarkt was used (they take priority)",
                     c.name
                 ));
                 continue;
@@ -662,12 +662,12 @@ pub async fn run_update(
                 });
             }
             ai_hits.push(format!(
-                "{} ({} jugadores{}{}{}, importado {})",
+                "{} ({} players{}{}{}, imported {})",
                 c.name,
                 stored.data.players.len(),
                 stored.data.formation.as_deref().map(|f| format!(", {f}")).unwrap_or_default(),
-                if stored.data.starting_xi.len() == 11 { ", once" } else { "" },
-                if stored.data.squad_complete { ", plantel completo" } else { ", plantel parcial: no da de baja a nadie" },
+                if stored.data.starting_xi.len() == 11 { ", XI" } else { "" },
+                if stored.data.squad_complete { ", full squad" } else { ", partial squad: nobody is released" },
                 stored.imported_at.get(..10).unwrap_or(&stored.imported_at),
             ));
             scrape.squad_snapshots.push(snap);
@@ -675,11 +675,11 @@ pub async fn run_update(
         }
         if !ai_hits.is_empty() {
             report.sources_summary.push(format!(
-                "IA (datos importados, sin confirmar): {} club(es)",
+                "AI (imported data, unconfirmed): {} club(s)",
                 ai_hits.len()
             ));
             for h in ai_hits {
-                report.sources_summary.push(format!("IA: {h}"));
+                report.sources_summary.push(format!("AI: {h}"));
             }
         }
     }
@@ -700,11 +700,11 @@ pub async fn run_update(
         for i in 0..total {
             if consecutive_failures >= 3 {
                 report.warnings.push(format!(
-                    "Flashscore dejó de responder (bloqueado o sin conexión) tras {hits} club(es): \
-                     el resto se votó sin Flashscore."
+                    "Flashscore stopped responding (blocked or offline) after {hits} club(s): \
+                     the rest was voted without Flashscore."
                 ));
                 for j in i..total {
-                    fs_note.entry(j).or_insert("Flashscore bloqueado en esta corrida");
+                    fs_note.entry(j).or_insert("Flashscore blocked in this run");
                 }
                 break;
             }
@@ -715,8 +715,8 @@ pub async fn run_update(
                 .unwrap_or_else(|| snap.club_name.clone());
             emit(
                 &progress,
-                "Flashscore (alineaciones)",
-                format!("Alineaciones recientes de {pes_name} ({}/{total})...", i + 1),
+                "Flashscore (lineups)",
+                format!("Recent lineups of {pes_name} ({}/{total})...", i + 1),
                 i + 1,
                 total,
             );
@@ -763,7 +763,7 @@ pub async fn run_update(
                     }
                     if search_failed {
                         consecutive_failures += 1;
-                        fs_note.insert(i, "Flashscore no respondió");
+                        fs_note.insert(i, "Flashscore didn't respond");
                     }
                     let mut added = 0;
                     for t in found_any {
@@ -773,7 +773,7 @@ pub async fn run_update(
                         }
                     }
                     if candidates.is_empty() && !search_failed {
-                        fs_note.insert(i, "no encontrado en Flashscore");
+                        fs_note.insert(i, "not found on Flashscore");
                     }
                     if idx == candidates.len() {
                         break;
@@ -817,17 +817,17 @@ pub async fn run_update(
                     Err(e) if e == "cancelled" => break,
                     Err(_) => {
                         consecutive_failures += 1;
-                        fs_note.insert(i, "Flashscore no respondió");
+                        fs_note.insert(i, "Flashscore didn't respond");
                         break;
                     }
                 }
             }
             if homonym {
-                fs_note.insert(i, "Flashscore solo tiene homónimos con otro plantel (pega la URL del club)");
+                fs_note.insert(i, "Flashscore only has namesakes with another squad (paste the club URL)");
             } else if no_lineups {
-                fs_note.insert(i, "Flashscore no tiene alineaciones de sus últimos partidos");
+                fs_note.insert(i, "Flashscore has no lineups of its last matches");
             } else if no_matches {
-                fs_note.insert(i, "Flashscore no muestra partidos terminados");
+                fs_note.insert(i, "Flashscore shows no finished matches");
             }
         }
         for (i, note) in fs_note {
@@ -845,7 +845,7 @@ pub async fn run_update(
         if hits > 0 {
             report
                 .sources_summary
-                .push(format!("Flashscore (alineaciones): {hits} club(es)"));
+                .push(format!("Flashscore (lineups): {hits} club(s)"));
         }
     }
 
@@ -871,7 +871,7 @@ pub async fn run_update(
                             snap.formation_source_url = r.match_url.clone();
                         }
                     }
-                    let mut line = format!("Alineación {pes_name}: {}", c.summary());
+                    let mut line = format!("Lineup {pes_name}: {}", c.summary());
                     if let Some(note) = lineup_status.get(&i) {
                         line.push_str(&format!(" · {note}"));
                     }
@@ -881,15 +881,15 @@ pub async fn run_update(
                     let why = lineup_status
                         .get(&i)
                         .cloned()
-                        .unwrap_or_else(|| "ninguna fuente publicó alineaciones de sus últimos partidos".to_owned());
+                        .unwrap_or_else(|| "no source published lineups of its last matches".to_owned());
                     let fallback = if snap.tactics_recent {
-                        "se usan la formación y los titulares sin ubicación"
+                        "the formation and starters are used without positions"
                     } else {
-                        "se usa la última formación registrada o una derivada del plantel"
+                        "the last recorded formation, or one derived from the squad, is used"
                     };
                     report
                         .warnings
-                        .push(format!("{pes_name}: sin alineación ubicada — {why}; {fallback}."));
+                        .push(format!("{pes_name}: no positioned lineup — {why}; {fallback}."));
                 }
                 None => {}
             }
@@ -908,7 +908,7 @@ pub async fn run_update(
             if !got.contains(&fm_id) {
                 if let Some((_, name)) = club_by_fotmob.get(&fm_id) {
                     report.warnings.push(format!(
-                        "{name}: FotMob (#{fm_id}) no publica su plantel ahora. Vincúlalo con la URL de Transfermarkt del club (en su fila) para actualizarlo."
+                        "{name}: FotMob (#{fm_id}) doesn't publish its squad right now. Link the club's Transfermarkt URL (in its row) or use its AI button to update it."
                     ));
                 }
             }
@@ -930,7 +930,7 @@ pub async fn run_update(
                 club_index: cid,
                 club_name: cname,
                 formation: None,
-                source: "Sin cambios: ninguna fuente trajo datos (ver avisos)".to_owned(),
+                source: "No changes: no source returned data (see warnings)".to_owned(),
                 slots: of.club_lineup_preview(cid),
             });
         }
@@ -970,9 +970,9 @@ pub async fn run_update(
     let mut free_slots = of.collect_free_player_slots_with(use_unused);
     report.sources_summary.push(
         if use_unused {
-            "Jugadores nuevos: cupos vacíos < 4414 y 4784–4999 (PES6.exe con ml5000)"
+            "New players: empty slots < 4414 and 4784–4999 (PES6.exe with ml5000)"
         } else {
-            "Jugadores nuevos: cupos seguros < 4414 (4784–4999 solo como último recurso)"
+            "New players: safe slots < 4414 (4784–4999 only as a last resort)"
         }
         .to_owned(),
     );
@@ -1074,7 +1074,7 @@ pub async fn run_update(
             prioritized_members.truncate(32);
             let dropped = snap.members.len() - 32;
             report.skipped_items.push(format!(
-                "{pes6_club_name}: {} jugadores en la fuente, PES 6 admite 32 — quedaron fuera {dropped} (sin minutos esta temporada primero)",
+                "{pes6_club_name}: {} players in the source, PES 6 allows 32 — {dropped} left out (players without minutes this season first)",
                 snap.members.len()
             ));
         }
@@ -1392,11 +1392,11 @@ pub async fn run_update(
         if let Some((r, rf)) = &real {
             if of.write_formation_abc(club_idx, &rf.places) {
                 report.formations_updated.push(format!(
-                    "{pes6_club_name}: {} ({}: once real del partido {})",
+                    "{pes6_club_name}: {} ({}: real XI of match {})",
                     rf.label(),
                     match options.formation_mode {
-                        crate::config::FormationMode::Usual => "formación habitual",
-                        crate::config::FormationMode::LastMatch => "último partido",
+                        crate::config::FormationMode::Usual => "usual formation",
+                        crate::config::FormationMode::LastMatch => "last match",
                     },
                     r.match_url
                 ));
@@ -1407,7 +1407,7 @@ pub async fn run_update(
                 starters[k] = match_starter_name(&p.name, &target_member_ids);
                 if starters[k].is_none() {
                     report.skipped_items.push(format!(
-                        "{pes6_club_name}: titular real \"{}\" no está en el plantel; se usó el mejor del plantel para ese puesto",
+                        "{pes6_club_name}: real starter \"{}\" is not in the squad; the best squad player for that position was used",
                         p.name
                     ));
                 }
@@ -1441,11 +1441,11 @@ pub async fn run_update(
                             .push(format!(
                                 "{pes6_club_name}: {form}{}",
                                 if snap.formation_source_url.starts_with("ia:") {
-                                    " (IA, sin confirmar)"
+                                    " (AI, unconfirmed)"
                                 } else if snap.formation_source_url.ends_with("#last-recorded") {
-                                    " (última registrada en Transfermarkt)"
+                                    " (last recorded on Transfermarkt)"
                                 } else if snap.formation_source_url.ends_with("#derived-from-starters") {
-                                    " (deducida de las posiciones del XI)"
+                                    " (derived from the XI positions)"
                                 } else {
                                     ""
                                 }
@@ -1498,7 +1498,7 @@ pub async fn run_update(
         } else if snap.source_url.contains("fotmob.com") {
             "FotMob".to_owned()
         } else if snap.source_url.starts_with("ia:") {
-            "IA (importado, sin confirmar)".to_owned()
+            "AI (imported, unconfirmed)".to_owned()
         } else {
             snap.source_url.clone()
         };
@@ -1529,7 +1529,7 @@ pub async fn run_update(
                 club_index: cid,
                 club_name: cname,
                 formation: None,
-                source: "Sin cambios (sin fuente en vivo)".to_owned(),
+                source: "No changes (no live source)".to_owned(),
                 slots: of.club_lineup_preview(cid),
             });
     }

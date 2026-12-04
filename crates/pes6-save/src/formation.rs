@@ -530,21 +530,21 @@ mod formation_preset_tests {
     use super::*;
 
     fn check(name: &str) -> [FormationSlot; 10] {
-        let slots = preset_for_formation(name).unwrap_or_else(|| panic!("{name} sin preset"));
+        let slots = preset_for_formation(name).unwrap_or_else(|| panic!("{name} has no preset"));
         for sl in &slots {
             assert!(
                 (11..=43).contains(&sl.x),
-                "{name}: x fuera de rango {}",
+                "{name}: x out of range {}",
                 sl.x
             );
             assert!(
                 (16..=88).contains(&sl.y),
-                "{name}: y fuera de rango {}",
+                "{name}: y out of range {}",
                 sl.y
             );
             assert!(
                 sl.pos_code <= 40 && sl.pos_code != 0,
-                "{name}: código {}",
+                "{name}: code {}",
                 sl.pos_code
             );
         }

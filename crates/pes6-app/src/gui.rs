@@ -71,7 +71,7 @@ pub struct Pes6App {
     ml5000: pes6_engine::exe_patch::Ml5000Status,
     /// Clubs whose data was imported from an AI answer (`ai_imports.json`).
     ai_store: AiStore,
-    /// "Importar respuesta de IA" window: open, pasted text, last result lines.
+    /// "Import AI answer" window: open, pasted text, last result lines.
     ai_window_open: bool,
     ai_text: String,
     ai_result: Vec<String>,
@@ -469,26 +469,26 @@ impl Pes6App {
         }
         ctx.copy_text(ai_import::build_prompt_today(&clubs));
         self.ai_notice = Some(format!(
-            "Prompt copiado ({} club(es)). Pégalo en ChatGPT, Gemini o Claude con búsqueda web activada; \
-             luego copia la respuesta y usa \"Importar respuesta de IA\".",
+            "Prompt copied ({} club(s)). Paste it into ChatGPT, Gemini or Claude with web search on; \
+             then copy the answer and use \"Import AI answer\".",
             clubs.len()
         ));
     }
 
-    /// The "Importar respuesta de IA" window.
+    /// The "Import AI answer" window.
     fn show_ai_window(&mut self, ctx: &egui::Context) {
         if !self.ai_window_open {
             return;
         }
         let mut open = true;
-        egui::Window::new("Importar respuesta de IA")
+        egui::Window::new("Import AI answer")
             .open(&mut open)
             .default_width(560.0)
             .show(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(
-                        "Pega aquí la respuesta completa de la IA (puede traer ```json o texto alrededor). \
-                         Los datos se usan solo para clubes sin FotMob ni Transfermarkt y siempre pasan por la vista previa.",
+                        "Paste the AI's full answer here (```json fences or surrounding text are fine). \
+                         The data is only used for clubs with no FotMob or Transfermarkt data, and always goes through the preview.",
                     )
                     .small(),
                 );
@@ -501,7 +501,7 @@ impl Pes6App {
                     );
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("Importar").clicked() {
+                    if ui.button("Import").clicked() {
                         let save_clubs: Vec<(usize, String)> = match &self.file_summary {
                             Some(Ok(sum)) => sum
                                 .all_clubs_editor
@@ -526,13 +526,13 @@ impl Pes6App {
                             Err(e) => vec![format!("✗ {e}")],
                         };
                     }
-                    if ui.button("Limpiar").clicked() {
+                    if ui.button("Clear").clicked() {
                         self.ai_text.clear();
                         self.ai_result.clear();
                     }
                     ui.label(
                         egui::RichText::new(format!(
-                            "{} club(es) con datos de IA guardados",
+                            "{} club(s) with saved AI data",
                             self.ai_store.clubs.len()
                         ))
                         .small()
@@ -619,7 +619,7 @@ impl Pes6App {
                         .strong()
                         .color(egui::Color32::from_rgb(235, 110, 110)),
                 )
-                .on_hover_text("Eliminar enlace de Transfermarkt")
+                .on_hover_text("Remove Transfermarkt link")
                 .clicked()
             {
                 self.tm_clubs.remove(&key);
@@ -646,7 +646,7 @@ impl Pes6App {
                 link.clone().on_hover_ui(|ui| {
                     draw_club_comparison_tooltip(
                         ui,
-                        "★ ID Manual de FotMob",
+                        "★ Manual FotMob ID",
                         egui::Color32::from_rgb(100, 195, 255),
                         club,
                         pes6_tex,
@@ -689,7 +689,7 @@ impl Pes6App {
                 (
                     format!("✓ FotMob #{fm_id}"),
                     egui::Color32::from_rgb(100, 210, 120),
-                    "✓ Coincidencia exacta".to_owned(),
+                    "✓ Exact match".to_owned(),
                 )
             };
             let link = ui.link(egui::RichText::new(badge_text).small().color(badge_color));
@@ -737,7 +737,7 @@ impl Pes6App {
             }
         } else if player_count > 0 {
             ui.label(
-                egui::RichText::new("⚠ Sin FotMob")
+                egui::RichText::new("⚠ No FotMob")
                     .small()
                     .color(egui::Color32::from_rgb(185, 145, 75)),
             );
@@ -798,14 +798,14 @@ impl Pes6App {
             let has_ai = self.ai_store.clubs.contains_key(&id);
             if ui
                 .small_button(
-                    egui::RichText::new(if has_ai { "IA ✓" } else { "IA" })
+                    egui::RichText::new(if has_ai { "AI ✓" } else { "AI" })
                         .small()
                         .color(egui::Color32::from_rgb(240, 180, 90)),
                 )
                 .on_hover_text(if has_ai {
-                    "Tiene datos importados de IA (se usan si no hay FotMob ni Transfermarkt). Clic: copiar de nuevo el prompt de este club"
+                    "Has imported AI data (used when there is no FotMob or Transfermarkt). Click: copy this club's prompt again"
                 } else {
-                    "Copiar el prompt de IA de este club (para ChatGPT, Gemini o Claude)"
+                    "Copy this club's AI prompt (for ChatGPT, Gemini or Claude)"
                 })
                 .clicked()
             {
@@ -841,7 +841,7 @@ fn draw_club_comparison_tooltip(
         // Left: In-game PES 6 logo (unnamed_536.bin or OF emblem or real OF colors)
         ui.allocate_ui(egui::vec2(108.0, 96.0), |ui| {
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new("En PES 6").small().weak());
+                ui.label(egui::RichText::new("In PES 6").small().weak());
                 if let Some(tid) = pes6_tex {
                     ui.add(egui::Image::new(egui::load::SizedTexture::new(
                         tid,
@@ -915,7 +915,7 @@ fn draw_club_comparison_tooltip(
     });
     ui.add_space(2.0);
     ui.label(
-        egui::RichText::new("Click para abrir en el navegador")
+        egui::RichText::new("Click to open in the browser")
             .small()
             .weak(),
     );
@@ -1108,7 +1108,7 @@ impl eframe::App for Pes6App {
             ui.heading("PES 6 Daily Edit");
             ui.label(
                 egui::RichText::new(
-                    "Actualizador diario de plantillas, datos de jugadores, dorsales, capitanes y formaciones para PES 6",
+                    "Daily updater for PES 6 squads, player data, shirt numbers, captains and formations",
                 )
                 .weak(),
             );
@@ -1221,10 +1221,10 @@ impl eframe::App for Pes6App {
                         ui.add_space(12.0);
                         ui.checkbox(
                             &mut self.options.rebalance_stats,
-                            "Rebalancear stats (rehacer desde cero)",
+                            "Rebalance stats (rebuild from scratch)",
                         )
                         .on_hover_text(
-                            "Rehace las 26 habilidades de cada jugador actualizado según su posición y el nivel real de su liga, conservando solo ±4 de sus puntos fuertes y débiles, y aplica los bonus una vez. Úsalo una vez por liga (selecciona todos sus clubes) para dejarla pareja o limpiar stats infladas. No hace falta dejarlo marcado.",
+                            "Rebuilds the 26 abilities of every updated player from his position and the real level of his league, keeping only ±4 of his strengths and weaknesses, and applies the bonuses once. Use it once per league (select all its clubs) to even it out or clean inflated stats. No need to leave it ticked.",
                         );
                     });
 
@@ -1240,11 +1240,11 @@ impl eframe::App for Pes6App {
                             );
                             ui.checkbox(
                                 &mut self.options.update_stats,
-                                "Ajustar stats desde FotMob (rating, goles, asistencias y valor de mercado)",
+                                "Adjust stats from FotMob (rating, goals, assists and market value)",
                             );
                             ui.checkbox(
                                 &mut self.options.create_missing_players,
-                                "Crear jugadores faltantes en slots libres",
+                                "Create missing players in free slots",
                             );
                             ui.checkbox(&mut self.options.shirt_numbers, "Dorsales reales");
                             ui.checkbox(&mut self.options.captains, "Capitanes");
@@ -1259,23 +1259,23 @@ impl eframe::App for Pes6App {
                     // Which real match the XI and formation are copied from.
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Formación y once:").strong());
+                        ui.label(egui::RichText::new("Formation and XI:").strong());
                         let before = self.options.formation_mode;
                         ui.radio_value(
                             &mut self.options.formation_mode,
                             pes6_engine::FormationMode::Usual,
-                            "Formación habitual",
+                            "Usual formation",
                         )
                         .on_hover_text(
-                            "La formación más usada en los últimos 5 partidos, copiando el once del último partido jugado con ella (evita rotaciones de copa).",
+                            "The most used formation of the last 5 matches, copying the XI of the last match played with it (avoids cup rotations).",
                         );
                         ui.radio_value(
                             &mut self.options.formation_mode,
                             pes6_engine::FormationMode::LastMatch,
-                            "Último partido",
+                            "Last match",
                         )
                         .on_hover_text(
-                            "Copia exacto el once y la formación del partido más reciente, aunque haya sido una rotación o un cambio de esquema.",
+                            "Copies the XI and formation of the most recent match exactly, even if it was a rotation or a change of system.",
                         );
                         if self.options.formation_mode != before {
                             let mut st = pes6_engine::load_settings();
@@ -1290,23 +1290,23 @@ impl eframe::App for Pes6App {
                         use pes6_engine::exe_patch::Ml5000Status;
                         use pes6_engine::NewPlayerIds;
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Jugadores nuevos:").strong());
+                            ui.label(egui::RichText::new("New players:").strong());
                             let before = self.options.new_player_ids;
                             ui.radio_value(
                                 &mut self.options.new_player_ids,
                                 NewPlayerIds::SafeSlots,
-                                "Cupos seguros (< 4414)",
+                                "Safe slots (< 4414)",
                             )
                             .on_hover_text(
-                                "Úsalo si tu PES6.exe NO tiene el parche ml5000 o no quieres depender de él. Crea a los jugadores en cupos vacíos bajo 4414 y, si no quedan, reemplaza copias repetidas y agentes libres débiles. Funciona con cualquier PES6.exe.",
+                                "Use it if your PES6.exe does NOT have the ml5000 patch or you don't want to depend on it. Creates players in empty slots below 4414 and, when none are left, replaces duplicate copies and weak free agents. Works with any PES6.exe.",
                             );
                             ui.radio_value(
                                 &mut self.options.new_player_ids,
                                 NewPlayerIds::UnusedIds,
-                                "Usar también 4784–4999",
+                                "Also use 4784–4999",
                             )
                             .on_hover_text(
-                                "Úsalo si parchaste PES6.exe con ml5000 (desde PES 6 Editor AIo: Fixes). Usa los cupos vacíos 4784–4999 antes de reemplazar agentes libres, así no se pierde ningún jugador del juego. Sin el parche, en Liga Master esos jugadores salen con stats en 1.",
+                                "Use it if you patched PES6.exe with ml5000 (from PES 6 Editor AIo: Fixes). Uses the empty slots 4784–4999 before replacing free agents, so no player of the game is lost. Without the patch, those players get stats of 1 in Master League.",
                             );
                             if self.options.new_player_ids != before {
                                 let mut st = pes6_engine::load_settings();
@@ -1317,18 +1317,18 @@ impl eframe::App for Pes6App {
                         ui.horizontal(|ui| {
                             let (txt, color) = match self.ml5000 {
                                 Ml5000Status::Patched => (
-                                    "PES6.exe con parche ml5000 ✓ — puedes usar 4784–4999".to_owned(),
+                                    "PES6.exe has the ml5000 patch ✓ — you can use 4784–4999".to_owned(),
                                     egui::Color32::from_rgb(100, 210, 120),
                                 ),
                                 Ml5000Status::Unpatched => (
-                                    "PES6.exe sin parche ml5000 — usa \"Cupos seguros\"".to_owned(),
+                                    "PES6.exe without the ml5000 patch — use \"Safe slots\"".to_owned(),
                                     egui::Color32::from_rgb(230, 180, 90),
                                 ),
                                 Ml5000Status::Unknown => (
                                     if self.pes6_exe.is_some() {
-                                        "PES6.exe no reconocido (no se puede verificar ml5000)".to_owned()
+                                        "PES6.exe not recognised (can't check ml5000)".to_owned()
                                     } else {
-                                        "PES6.exe no encontrado — elígelo para verificar ml5000".to_owned()
+                                        "PES6.exe not found — pick it to check ml5000".to_owned()
                                     },
                                     egui::Color32::GRAY,
                                 ),
@@ -1338,12 +1338,12 @@ impl eframe::App for Pes6App {
                                 && self.ml5000 == Ml5000Status::Unpatched
                             {
                                 ui.label(
-                                    egui::RichText::new("⚠ sin parche, esos jugadores tendrán stats 1 en Liga Master")
+                                    egui::RichText::new("⚠ without the patch, those players get stats of 1 in Master League")
                                         .small()
                                         .color(egui::Color32::from_rgb(240, 100, 100)),
                                 );
                             }
-                            if ui.small_button("Elegir PES6.exe…").clicked() {
+                            if ui.small_button("Choose PES6.exe…").clicked() {
                                 if let Some(path) = rfd::FileDialog::new()
                                     .add_filter("PES6.exe", &["exe"])
                                     .pick_file()
@@ -1362,7 +1362,7 @@ impl eframe::App for Pes6App {
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(
-                            "Fuentes: FotMob (principal) + Transfermarkt (manual: pega la URL del club; botón TM para buscarlo) + IA (botón IA: copia el prompt; luego \"Importar respuesta de IA\"). Flashscore aporta las alineaciones de los últimos 5 partidos.",
+                            "Sources: FotMob (primary) + Transfermarkt (manual: paste the club URL; TM button to find it) + AI (AI button: copies the prompt; then \"Import AI answer\"). Flashscore provides the lineups of the last 5 matches.",
                         )
                         .small()
                         .color(egui::Color32::from_rgb(100, 210, 120)),
@@ -1375,9 +1375,9 @@ impl eframe::App for Pes6App {
                         ui.radio_value(
                             &mut self.all_clubs,
                             false,
-                            "Elegir equipos puntuales",
+                            "Pick specific teams",
                         );
-                        ui.radio_value(&mut self.all_clubs, true, "Todos los equipos")
+                        ui.radio_value(&mut self.all_clubs, true, "All teams")
                             .on_hover_text(
                                 "Warning: teams may be misaligned; manual review recommended.",
                             );
@@ -1406,12 +1406,12 @@ impl eframe::App for Pes6App {
                                 ui.selectable_value(
                                     &mut self.club_view,
                                     ClubViewMode::ByLeague,
-                                    "Por ligas",
+                                    "By league",
                                 );
                                 ui.selectable_value(
                                     &mut self.club_view,
                                     ClubViewMode::EditorOrder,
-                                    "Orden Editor [000..139]",
+                                    "Editor order [000..139]",
                                 );
                                 ui.separator();
                                 ui.add(
@@ -1419,14 +1419,14 @@ impl eframe::App for Pes6App {
                                         .desired_width(165.0)
                                         .hint_text("Search team..."),
                                 );
-                                ui.checkbox(&mut self.only_unmatched_filter, "Solo sin FotMob");
-                                if ui.small_button("Todos").clicked() {
+                                ui.checkbox(&mut self.only_unmatched_filter, "Only without FotMob");
+                                if ui.small_button("All").clicked() {
                                     self.selected_club_ids = leagues
                                         .iter()
                                         .flat_map(|l| l.clubs.iter().map(|c| c.club.index))
                                         .collect();
                                 }
-                                if ui.small_button("Ninguno").clicked() {
+                                if ui.small_button("None").clicked() {
                                     self.selected_club_ids.clear();
                                 }
                                 ui.label(
@@ -1439,10 +1439,10 @@ impl eframe::App for Pes6App {
                                 ui.separator();
                                 if ui
                                     .small_button(
-                                        egui::RichText::new("Importar respuesta de IA")
+                                        egui::RichText::new("Import AI answer")
                                             .color(egui::Color32::from_rgb(240, 180, 90)),
                                     )
-                                    .on_hover_text("Pegar el JSON que devolvió ChatGPT, Gemini o Claude")
+                                    .on_hover_text("Paste the JSON returned by ChatGPT, Gemini or Claude")
                                     .clicked()
                                 {
                                     self.ai_window_open = true;
@@ -1573,13 +1573,13 @@ impl eframe::App for Pes6App {
                                                 );
                                             collapsing.show(ui, |ui| {
                                                 ui.horizontal(|ui| {
-                                                    if ui.small_button("Toda la liga").clicked() {
+                                                    if ui.small_button("Whole league").clicked() {
                                                         for c in &league.clubs {
                                                             self.selected_club_ids
                                                                 .insert(c.club.index);
                                                         }
                                                     }
-                                                    if ui.small_button("Quitar liga").clicked() {
+                                                    if ui.small_button("Clear league").clicked() {
                                                         for c in &league.clubs {
                                                             self.selected_club_ids
                                                                 .remove(&c.club.index);
@@ -1589,7 +1589,7 @@ impl eframe::App for Pes6App {
                                                         if ui
                                                             .small_button(
                                                                 egui::RichText::new(format!(
-                                                                    "Abrir FotMob ({})",
+                                                                    "Open FotMob ({})",
                                                                     league_fm_ids.len()
                                                                 ))
                                                                 .color(egui::Color32::from_rgb(
@@ -1597,7 +1597,7 @@ impl eframe::App for Pes6App {
                                                                 )),
                                                             )
                                                             .on_hover_text(format!(
-                                                                "Abre en el navegador los {} equipos encontrados de esta liga",
+                                                                "Opens the {} teams found for this league in the browser",
                                                                 league_fm_ids.len()
                                                             ))
                                                             .clicked()
@@ -1611,13 +1611,13 @@ impl eframe::App for Pes6App {
                                                     }
                                                     if ui
                                                         .small_button(
-                                                            egui::RichText::new("Prompt IA (liga)")
+                                                            egui::RichText::new("AI prompt (league)")
                                                                 .color(egui::Color32::from_rgb(
                                                                     240, 180, 90,
                                                                 )),
                                                         )
                                                         .on_hover_text(
-                                                            "Copiar un prompt de IA con todos los clubes de esta liga (para ligas largas, mejor por club)",
+                                                            "Copy one AI prompt with every club of this league (for long leagues, better club by club)",
                                                         )
                                                         .clicked()
                                                     {
@@ -1697,7 +1697,7 @@ impl eframe::App for Pes6App {
                         }
                         if valid_file && !has_targets {
                             ui.label(
-                                egui::RichText::new("Selecciona al menos 1 equipo")
+                                egui::RichText::new("Select at least 1 team")
                                     .color(egui::Color32::from_rgb(240, 180, 80)),
                             );
                         }
@@ -1716,7 +1716,7 @@ impl eframe::App for Pes6App {
                     ui.horizontal(|ui| {
                         if ui
                             .button(
-                                egui::RichText::new("☕ Apoyar en Ko-fi")
+                                egui::RichText::new("☕ Support on Ko-fi")
                                     .color(egui::Color32::from_rgb(255, 196, 92)),
                             )
                             .clicked()
@@ -1725,7 +1725,7 @@ impl eframe::App for Pes6App {
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
-                                .link("Gracias a gvoze32 (FL Daily Edit, MIT)")
+                                .link("Thanks to gvoze32 (FL Daily Edit, MIT)")
                                 .clicked()
                             {
                                 let _ = opener::open("https://github.com/gvoze32/fldailyedit");
@@ -1770,13 +1770,13 @@ impl eframe::App for Pes6App {
                             egui::RichText::new(title).color(egui::Color32::from_rgb(120, 205, 255)),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Volver").clicked() {
+                            if ui.button("Back").clicked() {
                                 self.screen = Screen::Setup;
                                 return;
                             }
                             if ui
                                 .button(
-                                    egui::RichText::new("Guardar este equipo")
+                                    egui::RichText::new("Save this team")
                                         .strong()
                                         .color(egui::Color32::from_rgb(100, 220, 130)),
                                 )
@@ -1809,7 +1809,7 @@ impl eframe::App for Pes6App {
 
                         ui.columns(2, |cols| {
                             // Left column: 2D PES 6 Pitch (Cancha)
-                            cols[0].label(egui::RichText::new("Once titular en cancha (PES 6)").strong());
+                            cols[0].label(egui::RichText::new("Starting XI on the pitch (PES 6)").strong());
                             let pitch_size = egui::vec2(cols[0].available_width().min(370.0), 430.0);
                             let (rect, _resp) = cols[0].allocate_exact_size(
                                 pitch_size,
@@ -1925,7 +1925,7 @@ impl eframe::App for Pes6App {
                             // Right column: Full PES 6 Squad (Titulares + Suplentes)
                             cols[1].label(
                                 egui::RichText::new(format!(
-                                    "Plantel completo ({} jugadores)",
+                                    "Full squad ({} players)",
                                     snap.slots.len()
                                 ))
                                 .strong(),
@@ -1949,7 +1949,7 @@ impl eframe::App for Pes6App {
                                         let cap = if p.is_captain { " (C)" } else { "" };
                                         ui.label(
                                             egui::RichText::new(format!(
-                                                "{num}  {:<3}  {:<16}  {}a  OVR {:>2}{cap}",
+                                                "{num}  {:<3}  {:<16}  {}y  OVR {:>2}{cap}",
                                                 p.form_role, p.name, p.age, p.overall
                                             ))
                                             .monospace()
@@ -1959,7 +1959,7 @@ impl eframe::App for Pes6App {
                                     ui.add_space(6.0);
                                     ui.separator();
                                     ui.label(
-                                        egui::RichText::new("Suplentes / Reservas (12-32)")
+                                        egui::RichText::new("Subs / reserves (12-32)")
                                             .small()
                                             .strong()
                                             .color(egui::Color32::from_rgb(175, 200, 230)),
@@ -1972,7 +1972,7 @@ impl eframe::App for Pes6App {
                                         };
                                         ui.label(
                                             egui::RichText::new(format!(
-                                                "{num}  {:<3}  {:<16}  {}a  OVR {:>2}",
+                                                "{num}  {:<3}  {:<16}  {}y  OVR {:>2}",
                                                 p.reg_pos, p.name, p.age, p.overall
                                             ))
                                             .monospace()
@@ -1983,7 +1983,7 @@ impl eframe::App for Pes6App {
                         });
 
                         ui.add_space(6.0);
-                        egui::CollapsingHeader::new("Ver detalle de cambios aplicados")
+                        egui::CollapsingHeader::new("Show applied changes")
                             .id_salt("club_preview_changes_log")
                             .default_open(false)
                             .show(ui, |ui| {
@@ -2014,7 +2014,7 @@ impl eframe::App for Pes6App {
                     );
                     ui.add_space(6.0);
                     ui.label(format!(
-                        "Clubes: {}/{} emparejados ({} actualizados con datos en vivo)",
+                        "Clubs: {}/{} matched ({} updated from live data)",
                         report.matched_clubs, report.total_clubs_in_save, report.scraped_clubs
                     ));
                     ui.label(format!(
@@ -2036,15 +2036,15 @@ impl eframe::App for Pes6App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if let Some(ref rpath) = report.report_path {
-                            if ui.button("Abrir reporte completo").clicked() {
+                            if ui.button("Open full report").clicked() {
                                 let _ = opener::open(rpath);
                             }
                         }
-                        if ui.button("Abrir carpeta de backups").clicked() {
+                        if ui.button("Open backups folder").clicked() {
                             let _ = std::fs::create_dir_all(backups_dir());
                             let _ = opener::open(backups_dir());
                         }
-                        if ui.button("Volver").clicked() {
+                        if ui.button("Back").clicked() {
                             self.screen = Screen::Setup;
                             self.refresh_summary();
                             return;
@@ -2075,7 +2075,7 @@ impl eframe::App for Pes6App {
                     ui.add_space(8.0);
                     ui.label(msg);
                     ui.add_space(12.0);
-                    if ui.button("Volver").clicked() {
+                    if ui.button("Back").clicked() {
                         self.screen = Screen::Setup;
                     }
                 }
