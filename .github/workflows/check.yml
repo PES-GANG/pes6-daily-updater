@@ -41,14 +41,13 @@ jobs:
           --skip stale_cache_is_never_used_after_retry_exhaustion
           --skip only_old_staging_directories_are_swept
 
-      - name: Live lineups (Flashscore + SofaScore + consensus)
+      - name: Live lineups (Flashscore + consensus)
         run: cargo test -p fl-sources live_lineups -- --ignored --nocapture
 
-      # Informative: GitHub's datacenter IPs may be treated differently from a home
-      # connection by Transfermarkt, so a failure here is reported, not fatal.
-      - name: Live Transfermarkt league (Segunda División CHI3)
+      # Informative: does Transfermarkt's anti-bot wall (AWS WAF) also block club pages?
+      - name: Live Transfermarkt club page (informative)
         continue-on-error: true
-        run: cargo test -p pes6-engine live_tm_league_chi3 -- --ignored --nocapture
+        run: cargo test -p pes6-engine live_tm_club_page -- --ignored --nocapture
 
       - name: Upload PES6DailyEdit.exe
         if: always()

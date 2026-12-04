@@ -1495,227 +1495,6 @@ pub async fn fetch_transfermarkt_club(
     Some(result)
 }
 
-/// Fetch all clubs listed in a Transfermarkt competition/league page (e.g.
-/// `https://www.transfermarkt.com/segunda-division-fase-2/startseite/wettbewerb/CL2F`).
-pub async fn fetch_transfermarkt_league_clubs(
-    league_url: &str,
-) -> anyhow::Result<Vec<(String, TransfermarktClubRef)>> {
-    let url = league_url.trim();
-    if !url.to_ascii_lowercase().contains("transfermarkt.") {
-        anyhow::bail!("La URL debe ser de transfermarkt.com (o transfermarkt.es)");
-    }
-    let http = HttpClient::live().map_err(|e| anyhow::anyhow!("HTTP init error: {e}"))?;
-    // A full browser header set: with only User-Agent + Accept-Language some
-    // Transfermarkt edges answer 200 with a page that has no clubs table.
-    let headers = [
-        (
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        ),
-        (
-            "Accept",
-            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-        ),
-        ("Accept-Language", "es-CL,es;q=0.9,en-US;q=0.8,en;q=0.7"),
-        ("Referer", "https://www.transfermarkt.com/"),
-        ("Upgrade-Insecure-Requests", "1"),
-        ("Sec-Fetch-Dest", "document"),
-        ("Sec-Fetch-Mode", "navigate"),
-        ("Sec-Fetch-Site", "same-origin"),
-        ("Sec-Fetch-User", "?1"),
-    ];
-    let mut last = String::new();
-    for attempt in 0..3u32 {
-        if attempt > 0 {
-            http.pause(StdDuration::from_secs(3 * u64::from(attempt)))
-                .await
-                .map_err(|_| anyhow::anyhow!("cancelado"))?;
-        }
-        let resp = match http
-            .execute(&Request::get(url).headers(headers), &RetryPolicy::NONE)
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                last = format!("no se pudo descargar la página ({e})");
-                continue;
-            }
-        };
-        let html_str = resp.text();
-        if is_bot_challenge(resp.status, &html_str) {
-            save_league_debug(&html_str);
-            anyhow::bail!(
-                "Transfermarkt está bloqueando el acceso automático con una verificación \
-                 anti-bots (AWS WAF, HTTP {}). No es un error del programa: Transfermarkt solo \
-                 entrega la página a navegadores. Vincula los clubes uno a uno pegando su URL \
-                 de SofaScore o Flashscore.",
-                resp.status
-            );
-        }
-        if resp.status != 200 {
-            last = format!("Transfermarkt respondió HTTP {}", resp.status);
-            save_league_debug(&html_str);
-            continue;
-        }
-        let clubs = parse_league_clubs(&html_str);
-        if !clubs.is_empty() {
-            return Ok(clubs);
-        }
-        let title = page_title(&html_str);
-        last = format!(
-            "la página recibida no trae la tabla de equipos (título: \"{title}\", {} KB)",
-            html_str.len() / 1024
-        );
-        save_league_debug(&html_str);
-    }
-    anyhow::bail!(
-        "No se encontraron equipos en esa página de liga de Transfermarkt: {last}. \
-         Se guardó lo recibido en {} para revisarlo.",
-        league_debug_path().display()
-    )
-}
-
-/// Transfermarkt's AWS WAF answers bots with HTTP 202 (or 403/405) and a page that
-/// only loads `challenge.js`.
-pub fn is_bot_challenge(status: u16, html: &str) -> bool {
-    matches!(status, 202 | 403 | 405)
-        && (html.contains("awswaf") || html.contains("AwsWafIntegration") || html.contains("challenge-container"))
-}
-
-fn league_debug_path() -> PathBuf {
-    app_data_dir().join("reports").join("tm_league_debug.html")
-}
-
-fn save_league_debug(html: &str) {
-    let p = league_debug_path();
-    if let Some(parent) = p.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(p, html);
-}
-
-fn page_title(html: &str) -> String {
-    let doc = Html::parse_document(html);
-    let sel = Selector::parse("title").expect("static selector");
-    doc.select(&sel)
-        .next()
-        .map(|t| t.text().collect::<String>().trim().to_owned())
-        .unwrap_or_default()
-}
-
-/// Clubs of a Transfermarkt league page: links to a club (`/<slug>/startseite/verein/<id>`,
-/// or, failing that, its `kader` / `spielplan` pages), first in the `table.items`
-/// clubs table, else anywhere on the page. Names are the link texts that aren't
-/// numbers (the squad-size column also links to the club).
-pub fn parse_league_clubs(html: &str) -> Vec<(String, TransfermarktClubRef)> {
-    let doc = Html::parse_document(html);
-    let table_sel = Selector::parse("table.items").expect("static selector");
-    let href_re = Regex::new(r"/([^/]+)/(startseite|kader|spielplan)/verein/(\d+)").expect("static regex");
-    let link_sel = Selector::parse("a[href*=\"/verein/\"]").expect("static selector");
-
-    let collect = |links: Vec<scraper::ElementRef<'_>>, kinds: &[&str]| {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for a in links {
-            let Some(caps) = a.value().attr("href").and_then(|h| href_re.captures(h)) else {
-                continue;
-            };
-            if !kinds.contains(&&caps[2]) {
-                continue;
-            }
-            let Ok(verein_id) = caps[3].parse::<i64>() else {
-                continue;
-            };
-            let name = a.text().collect::<String>().trim().to_owned();
-            if name.is_empty() || name.chars().all(|c| c.is_ascii_digit()) || verein_id <= 0 {
-                continue;
-            }
-            if seen.insert(verein_id) {
-                out.push((
-                    name,
-                    TransfermarktClubRef {
-                        slug: caps[1].to_owned(),
-                        verein_id,
-                    },
-                ));
-            }
-        }
-        out
-    };
-    let in_tables: Vec<scraper::ElementRef<'_>> =
-        doc.select(&table_sel).flat_map(|t| t.select(&link_sel)).collect();
-    let everywhere: Vec<scraper::ElementRef<'_>> = doc.select(&link_sel).collect();
-    for (links, kinds) in [
-        (in_tables.clone(), &["startseite"][..]),
-        (in_tables, &["startseite", "kader", "spielplan"][..]),
-        (everywhere.clone(), &["startseite"][..]),
-        (everywhere, &["startseite", "kader", "spielplan"][..]),
-    ] {
-        let found = collect(links, kinds);
-        if !found.is_empty() {
-            return found;
-        }
-    }
-    Vec::new()
-}
-
-/// Match PES 6 clubs in a league against clubs scraped from a Transfermarkt league page.
-/// Returns `Vec<(lowercase_pes6_club_name, TransfermarktClubRef)>`.
-pub fn match_tm_league_to_pes6(
-    pes6_clubs: &[pes6_save::Pes6Club],
-    tm_clubs: &[(String, TransfermarktClubRef)],
-) -> Vec<(String, TransfermarktClubRef)> {
-    let tm_prepped: Vec<(&str, String, String, &TransfermarktClubRef)> = tm_clubs
-        .iter()
-        .map(|(name, r)| {
-            (
-                name.as_str(),
-                fl_text::clean_club_name(name),
-                crate::matcher::normalize_club_core(name),
-                r,
-            )
-        })
-        .collect();
-
-    let mut used_ids = HashSet::new();
-    let mut matched = Vec::new();
-
-    for club in pes6_clubs {
-        let key = club.name.trim().to_lowercase();
-        let clean = fl_text::clean_club_name(&club.name);
-        let core = crate::matcher::normalize_club_core(&club.name);
-
-        let exact = tm_prepped.iter().find(|(_, tc, tcore, r)| {
-            !used_ids.contains(&r.verein_id)
-                && ((!clean.is_empty() && *tc == clean) || (!core.is_empty() && *tcore == core))
-        });
-        if let Some(&(_, _, _, r)) = exact {
-            used_ids.insert(r.verein_id);
-            matched.push((key, r.clone()));
-            continue;
-        }
-
-        let best = tm_prepped
-            .iter()
-            .filter(|(_, _, _, r)| !used_ids.contains(&r.verein_id))
-            .map(|(_, tc, tcore, r)| {
-                let s1 = fl_text::fuzz::ratio(&clean, tc) * 0.45
-                    + fl_text::fuzz::token_set_ratio(&clean, tc) * 0.55;
-                let s2 = fl_text::fuzz::ratio(&core, tcore) * 0.45
-                    + fl_text::fuzz::token_set_ratio(&core, tcore) * 0.55;
-                (r, s1.max(s2))
-            })
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .filter(|(_, score)| *score >= 78.0);
-
-        if let Some((&r, _)) = best {
-            used_ids.insert(r.verein_id);
-            matched.push((key, r.clone()));
-        }
-    }
-
-    matched
-}
 
 /// A located Transfermarkt match report as a consensus candidate (no match day:
 /// paired with other sources by shared starters).
@@ -1890,58 +1669,47 @@ mod tests {
     }
 }
 
+/// Transfermarkt's AWS WAF answers bots with HTTP 202 (or 403/405) and a page that
+/// only loads `challenge.js` instead of the requested page.
+pub fn is_bot_challenge(status: u16, html: &str) -> bool {
+    matches!(status, 202 | 403 | 405)
+        && (html.contains("awswaf") || html.contains("AwsWafIntegration") || html.contains("challenge-container"))
+}
+
 #[cfg(test)]
-mod league_page_tests {
+mod waf_tests {
     use super::*;
+    use fl_sources::http::{HttpClient, Request, RetryPolicy};
 
     #[test]
-    fn clubs_table_links_are_read() {
-        // Shape of transfermarkt.com/.../startseite/wettbewerb/CHI3 (4-dic-2026).
-        let html = r#"<html><head><title>Segunda División Profesional 2026 | Transfermarkt</title></head><body>
-        <table class="items"><tbody>
-        <tr><td><a href="/con-con-national/startseite/verein/95053/saison_id/2025"><img alt="x"></a></td>
-            <td class="hauptlink"><a href="/con-con-national/startseite/verein/95053/saison_id/2025">Concón National</a></td>
-            <td><a href="/concon-national/kader/verein/95053/saison_id/2025">28</a></td></tr>
-        <tr><td class="hauptlink"><a href="https://www.transfermarkt.com/ac-colina/startseite/verein/71953/saison_id/2025">Atlético Colina  </a></td>
-            <td><a href="/atletico-colina/kader/verein/71953/saison_id/2025">27</a></td></tr>
-        </tbody></table></body></html>"#;
-        let clubs = parse_league_clubs(html);
-        assert_eq!(clubs.len(), 2);
-        assert_eq!(clubs[0].0, "Concón National");
-        assert_eq!(clubs[0].1.verein_id, 95053);
-        assert_eq!(clubs[1].0, "Atlético Colina");
-        assert_eq!(clubs[1].1.slug, "ac-colina");
-    }
-
-    #[test]
-    fn squad_links_are_a_fallback_and_numbers_are_not_names() {
-        let html = r#"<table class="items"><tr>
-            <td><a href="/santiago-city/kader/verein/95713/saison_id/2025">Santiago City</a></td>
-            <td><a href="/santiago-city/kader/verein/95713/saison_id/2025">28</a></td></tr></table>"#;
-        let clubs = parse_league_clubs(html);
-        assert_eq!(clubs.len(), 1);
-        assert_eq!(clubs[0].0, "Santiago City");
-        assert!(parse_league_clubs("<html><title>Just a moment...</title></html>").is_empty());
-        assert_eq!(page_title("<html><title> Just a moment... </title></html>"), "Just a moment...");
+    fn aws_waf_challenge_is_recognised() {
         let waf = r#"<script src="https://x.token.awswaf.com/challenge.js"></script><div id="challenge-container"></div>"#;
         assert!(is_bot_challenge(202, waf));
         assert!(!is_bot_challenge(200, "<table class=\"items\"></table>"));
     }
 
+    /// Informative (CI): does Transfermarkt also challenge club pages?
     #[tokio::test]
     #[ignore = "needs network access"]
-    async fn live_tm_league_chi3() {
-        let clubs = fetch_transfermarkt_league_clubs(
-            "https://www.transfermarkt.com/segunda-division-profesional-de-chile/startseite/wettbewerb/CHI3",
-        )
-        .await;
-        match &clubs {
-            Ok(c) => println!("{} clubes: {:?}", c.len(), c.iter().map(|x| &x.0).collect::<Vec<_>>()),
+    async fn live_tm_club_page() {
+        let http = HttpClient::live().unwrap();
+        let url = "https://www.transfermarkt.com/cd-colo-colo/kader/verein/2433/plus/1";
+        let req = Request::get(url).headers([(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )]);
+        match http.execute(&req, &RetryPolicy::NONE).await {
+            Ok(r) => {
+                let body = r.text();
+                println!(
+                    "HTTP {} · {} bytes · desafío anti-bots: {} · tabla de plantel: {}",
+                    r.status,
+                    body.len(),
+                    is_bot_challenge(r.status, &body),
+                    body.contains("class=\"items\"")
+                );
+            }
             Err(e) => println!("ERROR: {e}"),
         }
-        if let Ok(html) = std::fs::read_to_string(league_debug_path()) {
-            println!("--- debug ({} bytes) ---\n{}", html.len(), &html[..html.len().min(3000)]);
-        }
-        assert!(clubs.is_ok_and(|c| c.len() >= 10));
     }
 }

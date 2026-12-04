@@ -490,6 +490,8 @@ pub async fn run_update(
 
     let all_matched_indices: HashSet<usize> =
         all_matched.iter().map(|m| m.pes6_club.index).collect();
+    // #3 AI import (ai_imports.json): used only for clubs FotMob and Transfermarkt miss.
+    let ai_store = crate::ai_import::load_ai_imports();
 
     // Sources are fixed (FotMob + Transfermarkt): a selected club found in neither is
     // reported so the user can link it to Transfermarkt (club or league URL) in the GUI.
@@ -506,9 +508,10 @@ pub async fn run_update(
             && options.selected_clubs.is_some()
             && !all_matched_indices.contains(&c.index)
             && !override_indices.contains(&c.index)
+            && !ai_store.clubs.contains_key(&c.index)
         {
             report.warnings.push(format!(
-                "{}: sin FotMob ni Transfermarkt — vincúlalo a Transfermarkt para actualizarlo",
+                "{}: sin FotMob, Transfermarkt ni datos de IA — vincúlalo o importa sus datos con el prompt de IA",
                 c.name
             ));
         }
@@ -615,160 +618,77 @@ pub async fn run_update(
         }
     }
 
-    // 4b. #3 Sofascore (global): located lineups of every club's last matches, a second
-    // opinion for the consensus (4c) and the only lineup source for clubs whose
-    // FotMob/Transfermarkt data has none. Requests are paced and retried; finished
-    // matches are cached on disk.
-    let mut lineup_status: HashMap<usize, String> = HashMap::new();
-    if (options.formations || options.lineups) && !scrape.squad_snapshots.is_empty() {
-        let mut sofa_ids = crate::sofascore::load_sofascore_teams();
-        let mut ids_changed = false;
-        let events_cache = cache_dir().join("sofascore_events");
-        let total = scrape.squad_snapshots.len();
-        let (mut hits, mut consecutive_failures) = (0usize, 0usize);
-        for i in 0..total {
-            if consecutive_failures >= 3 {
-                report.warnings.push(format!(
-                    "SofaScore dejó de responder (bloqueado o sin conexión) tras {hits} club(es): \
-                     el resto usó solo FotMob/Transfermarkt. Prueba de nuevo más tarde o por grupos con --clubs."
-                ));
-                for j in i..total {
-                    lineup_status
-                        .entry(j)
-                        .or_insert_with(|| "SofaScore bloqueado en esta corrida".to_owned());
-                }
-                break;
-            }
-            let snap = &mut scrape.squad_snapshots[i];
-            let pes_name = club_by_fotmob
-                .get(&snap.team_id_fotmob)
-                .map(|(_, n)| n.clone())
-                .unwrap_or_else(|| snap.club_name.clone());
-            emit(
-                &progress,
-                "SofaScore (#3)",
-                format!("Alineaciones recientes de {pes_name} ({}/{total})...", i + 1),
-                i + 1,
-                total,
-            );
-            let key = pes_name.trim().to_lowercase();
-            let team_id = match sofa_ids.get(&key).copied() {
-                Some(id) if id > 0 => Some(id),
-                Some(_) => {
-                    lineup_status.insert(i, "desvinculado de SofaScore a mano".to_owned());
-                    None
-                }
-                None => {
-                    let mut found = None;
-                    let mut failed = false;
-                    for q in fl_sources::sofascore_lineups::search_queries(&[
-                        snap.club_name.as_str(),
-                        pes_name.as_str(),
-                    ]) {
-                        match fl_sources::sofascore_lineups::find_team(&http, &q).await {
-                            Ok(Some((id, _))) => {
-                                found = Some(id);
-                                break;
-                            }
-                            Ok(None) => {}
-                            Err(_) => {
-                                failed = true;
-                                break;
-                            }
-                        }
-                    }
-                    if found.is_some() {
-                        // Saved below, once its lineups fit the squad.
-                    } else if failed {
-                        consecutive_failures += 1;
-                        lineup_status.insert(i, "SofaScore no respondió".to_owned());
-                    } else {
-                        lineup_status.insert(
-                            i,
-                            "no encontrado en SofaScore (pega la URL del club de SofaScore o Flashscore en la GUI)".to_owned(),
-                        );
-                    }
-                    found
-                }
-            };
-            let Some(team_id) = team_id else {
+    // #3 AI import: a selected club with no FotMob match and no Transfermarkt link takes
+    // its squad / formation / XI from the user's imported AI answer.
+    {
+        let covered: HashSet<usize> = club_by_fotmob.values().map(|(idx, _)| *idx).collect();
+        let mut ai_hits = Vec::new();
+        for c in &clubs {
+            let selected = options
+                .selected_clubs
+                .as_ref()
+                .is_none_or(|sel| sel.contains(&c.index));
+            let Some(stored) = ai_store.clubs.get(&c.index) else {
                 continue;
             };
-            let auto_found = !sofa_ids.contains_key(&key);
-            match fl_sources::sofascore_lineups::recent_tactics(&http, team_id, 5, Some(&events_cache))
-                .await
-            {
-                Ok(Some(t)) => {
-                    consecutive_failures = 0;
-                    let squad: Vec<String> = snap.members.iter().map(|m| m.player_name.clone()).collect();
-                    if auto_found
-                        && !fl_sources::lineup_consensus::lineups_fit_squad(&t.lineups, &squad)
-                    {
-                        lineup_status.insert(
-                            i,
-                            if t.lineups.is_empty() {
-                                "SofaScore: el equipo encontrado no tiene alineaciones para confirmarlo"
-                            } else {
-                                "SofaScore encontró un homónimo con otro plantel (pega la URL del club)"
-                            }
-                            .to_owned(),
-                        );
-                        continue;
-                    }
-                    if auto_found {
-                        sofa_ids.insert(key.clone(), team_id);
-                        ids_changed = true;
-                    }
-                    hits += 1;
-                    snap.lineup_candidates.extend(t.lineups.iter().cloned());
-                    // Without a recent lineup elsewhere, SofaScore's names still help
-                    // even when no XI could be located.
-                    if !snap.tactics_recent {
-                        if let Some(f) = t.formation.clone() {
-                            snap.formation = Some(f);
-                            snap.formation_source_url = t.source_url.clone();
-                            snap.tactics_recent = true;
-                        }
-                        if t.starters.len() >= 9 {
-                            snap.last_starters = t.starters.clone();
-                            snap.tactics_recent = true;
-                        }
-                    }
-                    if t.failed_matches > 0 {
-                        lineup_status.insert(
-                            i,
-                            format!("SofaScore: {} partido(s) no se pudieron bajar", t.failed_matches),
-                        );
-                    }
-                }
-                Ok(None) => {
-                    consecutive_failures = 0;
-                    lineup_status.insert(i, "SofaScore no tiene alineaciones de sus últimos partidos".to_owned());
-                }
-                Err(e) if e == "cancelled" => break,
-                Err(_) => {
-                    consecutive_failures += 1;
-                    lineup_status.insert(i, "SofaScore no respondió".to_owned());
-                }
+            if !selected {
+                continue;
             }
+            if covered.contains(&c.index) {
+                report.sources_summary.push(format!(
+                    "IA: {} tiene datos importados, pero se usó FotMob/Transfermarkt (tienen prioridad)",
+                    c.name
+                ));
+                continue;
+            }
+            let snap = crate::ai_import::to_snapshot(c.index, &c.name, &stored.data);
+            let synth_id = snap.team_id_fotmob;
+            club_by_fotmob.insert(synth_id, (c.index, c.name.clone()));
+            if let Some(cap) = stored.data.captain.clone() {
+                scrape.captain_updates.push(fl_sources::model::CaptainUpdate {
+                    club_name: c.name.clone(),
+                    team_id_fotmob: synth_id,
+                    player_name: cap,
+                    player_id_fotmob: None,
+                    age: 0,
+                    nationality: String::new(),
+                    source: "ia".to_owned(),
+                    source_url: snap.source_url.clone(),
+                });
+            }
+            ai_hits.push(format!(
+                "{} ({} jugadores{}{}{}, importado {})",
+                c.name,
+                stored.data.players.len(),
+                stored.data.formation.as_deref().map(|f| format!(", {f}")).unwrap_or_default(),
+                if stored.data.starting_xi.len() == 11 { ", once" } else { "" },
+                if stored.data.squad_complete { ", plantel completo" } else { ", plantel parcial: no da de baja a nadie" },
+                stored.imported_at.get(..10).unwrap_or(&stored.imported_at),
+            ));
+            scrape.squad_snapshots.push(snap);
+            report.matched_clubs += 1;
         }
-        if ids_changed {
-            crate::sofascore::save_sofascore_teams(&sofa_ids);
-        }
-        if hits > 0 {
-            report
-                .sources_summary
-                .push(format!("SofaScore (#3): alineaciones de {hits} club(es)"));
+        if !ai_hits.is_empty() {
+            report.sources_summary.push(format!(
+                "IA (datos importados, sin confirmar): {} club(es)",
+                ai_hits.len()
+            ));
+            for h in ai_hits {
+                report.sources_summary.push(format!("IA: {h}"));
+            }
         }
     }
 
-    // 4b2. #4 Flashscore (global): located lineups with explicit rows (formation lines),
-    // a third opinion for the consensus. Same pacing / caching / failure rules.
+    // Why a club got no located lineup (Flashscore notes, reported in 4c).
+    let mut lineup_status: HashMap<usize, String> = HashMap::new();
+
+    // 4b. Flashscore (lineups only): located lineups with explicit rows (formation lines),
+    // a second opinion for the consensus and the lineup source where FotMob has none.
     if (options.formations || options.lineups) && !scrape.squad_snapshots.is_empty() {
         let mut fs_links = crate::flashscore::load_flashscore_teams();
         let mut links_changed = false;
         let fs_cache = cache_dir().join("flashscore_events");
-        // Why Flashscore gave nothing for a club (joined to SofaScore's note below).
+        // Why Flashscore gave nothing for a club (reported in 4c).
         let mut fs_note: HashMap<usize, &'static str> = HashMap::new();
         let total = scrape.squad_snapshots.len();
         let (mut hits, mut consecutive_failures) = (0usize, 0usize);
@@ -790,7 +710,7 @@ pub async fn run_update(
                 .unwrap_or_else(|| snap.club_name.clone());
             emit(
                 &progress,
-                "Flashscore (#4)",
+                "Flashscore (alineaciones)",
                 format!("Alineaciones recientes de {pes_name} ({}/{total})...", i + 1),
                 i + 1,
                 total,
@@ -879,7 +799,7 @@ pub async fn run_update(
                             links_changed = true;
                         }
                         hits += 1;
-                        // Flashscore found a lineup SofaScore couldn't: the club's note no
+                        // Flashscore found a lineup: the club's note no
                         // longer explains a missing lineup.
                         if snap.lineup_candidates.is_empty() {
                             lineup_status.remove(&i);
@@ -920,7 +840,7 @@ pub async fn run_update(
         if hits > 0 {
             report
                 .sources_summary
-                .push(format!("Flashscore (#4): alineaciones de {hits} club(es)"));
+                .push(format!("Flashscore (alineaciones): {hits} club(es)"));
         }
     }
 
@@ -1515,8 +1435,8 @@ pub async fn run_update(
                             .formations_updated
                             .push(format!(
                                 "{pes6_club_name}: {form}{}",
-                                if snap.formation_source_url.contains("sofascore.") {
-                                    " (SofaScore, últimos partidos)"
+                                if snap.formation_source_url.starts_with("ia:") {
+                                    " (IA, sin confirmar)"
                                 } else if snap.formation_source_url.ends_with("#last-recorded") {
                                     " (última registrada en Transfermarkt)"
                                 } else if snap.formation_source_url.ends_with("#derived-from-starters") {
@@ -1572,6 +1492,8 @@ pub async fn run_update(
             }
         } else if snap.source_url.contains("fotmob.com") {
             "FotMob".to_owned()
+        } else if snap.source_url.starts_with("ia:") {
+            "IA (importado, sin confirmar)".to_owned()
         } else {
             snap.source_url.clone()
         };

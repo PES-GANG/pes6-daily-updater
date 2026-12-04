@@ -3,14 +3,12 @@
 //!
 //!     cargo test -p fl-sources live_lineups -- --ignored --nocapture
 //!
-//! For each club: Flashscore search → results → located lineups, SofaScore search →
-//! located lineups (SofaScore often answers with a CAPTCHA: reported, not fatal), then
-//! the consensus. Flashscore must give a located XI for every club.
+//! For each club: Flashscore search → results → located lineups, then the consensus. Flashscore must give a located XI for every club.
 
 use crate::flashscore_lineups as fs;
 use crate::http::HttpClient;
 use crate::lineup_consensus;
-use crate::sofascore_lineups as sofa;
+use crate::sofascore_lineups as sofa; // name helpers (search_queries)
 
 /// (name as in a PES 6 Option File, a few real starters to recognise the club).
 const CLUBS: [(&str, &[&str]); 6] = [
@@ -86,33 +84,6 @@ async fn live_lineups() {
         }
         if !got_flashscore {
             missing.push(name);
-        }
-
-        // SofaScore (informative).
-        let mut sofa_id = None;
-        for q in sofa::search_queries(&[name]) {
-            match sofa::find_team(&client, &q).await {
-                Ok(Some((id, n))) => {
-                    println!("  SofaScore: {n} ({id})");
-                    sofa_id = Some(id);
-                    break;
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    println!("  SofaScore search '{q}': ERROR {e}");
-                    break;
-                }
-            }
-        }
-        if let Some(id) = sofa_id {
-            match sofa::recent_tactics(&client, id, 5, None).await {
-                Ok(Some(t)) => {
-                    println!("  SofaScore: {} onces ubicados ({} fallidos)", t.lineups.len(), t.failed_matches);
-                    candidates.extend(t.lineups);
-                }
-                Ok(None) => println!("  SofaScore: sin alineaciones"),
-                Err(e) => println!("  SofaScore: ERROR {e}"),
-            }
         }
 
         match lineup_consensus::reconcile(&candidates) {
