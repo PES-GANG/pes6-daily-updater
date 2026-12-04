@@ -13,11 +13,12 @@ use crate::lineup_consensus;
 use crate::sofascore_lineups as sofa;
 
 /// (name as in a PES 6 Option File, a few real starters to recognise the club).
-const CLUBS: [(&str, &[&str]); 5] = [
+const CLUBS: [(&str, &[&str]); 6] = [
     ("Colo-Colo", &["Arturo Vidal", "Marcos Bolados", "Javier Méndez"]),
     ("U. Católica", &["Fernando Zampedri", "Vicente Bernedo", "Daniel González"]),
     ("S. Wanderers", &[]),
     ("San Marcos de Arica", &[]),
+    ("Unión Española", &[]),
     ("Real Madrid", &["Thibaut Courtois", "Federico Valverde", "Jude Bellingham"]),
 ];
 
