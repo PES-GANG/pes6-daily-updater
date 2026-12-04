@@ -18,7 +18,7 @@ use crate::http::Response;
 
 /// v4: match lineups are keyed by `https://www.fotmob.com/match/<id>` (v3 keyed them
 /// by the fragment-less pairing URL, so repeated or stale fixtures were reused).
-const CACHE_VERSION: i64 = 4;
+const CACHE_VERSION: i64 = 5;
 
 /// Team payloads fetched more recently than this are reused without a
 /// request (shorter than the daily cadence, so every daily run revalidates).
@@ -27,6 +27,7 @@ pub const TEAM_CACHE_TTL: Duration = Duration::hours(6);
 struct FormationEntry {
     formation: Option<String>,
     starters: Vec<String>,
+    spots: Vec<crate::model::LineupSpot>,
 }
 
 struct Entry {
@@ -46,6 +47,7 @@ pub(crate) enum CachedLineup {
     Known {
         formation: Option<String>,
         starters: Vec<String>,
+        spots: Vec<crate::model::LineupSpot>,
     },
 }
 
@@ -141,11 +143,16 @@ impl TeamPayloadCache {
                             .collect()
                     })
                     .unwrap_or_default();
+                let spots = obj
+                    .get("spots")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
                 lineups.insert(
                     k.clone(),
                     FormationEntry {
                         formation,
                         starters,
+                        spots,
                     },
                 );
             }
@@ -258,6 +265,7 @@ impl TeamPayloadCache {
                 Some(cached) => CachedLineup::Known {
                     formation: cached.formation.clone().filter(|f| !f.is_empty()),
                     starters: cached.starters.clone(),
+                    spots: cached.spots.clone(),
                 },
                 None => CachedLineup::Missing,
             }
@@ -271,6 +279,7 @@ impl TeamPayloadCache {
         visible_names: &[String],
         formation: Option<String>,
         starters: Vec<String>,
+        spots: Vec<crate::model::LineupSpot>,
     ) {
         let key = formation_key(page_url, visible_names);
         self.with_entry(team_id, |entry, dirty| {
@@ -280,6 +289,7 @@ impl TeamPayloadCache {
                     FormationEntry {
                         formation,
                         starters,
+                        spots,
                     },
                 );
                 dirty.insert(team_id);
@@ -307,7 +317,7 @@ impl TeamPayloadCache {
                 .map(|(k, v)| {
                     (
                         k.clone(),
-                        json!({"formation": v.formation, "starters": v.starters}),
+                        json!({"formation": v.formation, "starters": v.starters, "spots": v.spots}),
                     )
                 })
                 .collect();
@@ -371,6 +381,14 @@ mod tests {
             &["X".to_owned()],
             Some("4-3-3".to_owned()),
             vec!["Player A".to_owned()],
+            vec![crate::model::LineupSpot {
+                name: "Player A".to_owned(),
+                source_id: Some(1),
+                depth: 0.29,
+                side: 0.875,
+                usual_line: Some(1),
+                captain: false,
+            }],
         );
         cache.save();
 
@@ -400,9 +418,12 @@ mod tests {
             CachedLineup::Known {
                 formation: Some(f),
                 starters,
+                spots,
             } => {
                 assert_eq!(f, "4-3-3");
                 assert_eq!(starters, vec!["Player A".to_owned()]);
+                assert_eq!(spots.len(), 1);
+                assert!((spots[0].side - 0.875).abs() < 1e-6);
             }
             _ => panic!("lineup should be cached"),
         }

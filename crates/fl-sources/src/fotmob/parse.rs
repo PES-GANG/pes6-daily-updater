@@ -462,6 +462,7 @@ pub(crate) fn extract_squad_snapshot(data: &Value, team_id: i64, team_name: &str
         last_starters,
         club_tier_ovr: None,
         tactics_recent: false,
+        reference_lineup: None,
     }
 }
 
@@ -847,6 +848,37 @@ pub(crate) fn formation_from_match_page(html: &str, team_names: &[String]) -> Op
 pub(crate) struct MatchLineup {
     pub formation: Option<String>,
     pub starters: Vec<String>,
+    /// Starters with their pitch location (`horizontalLayout`), when published.
+    pub spots: Vec<crate::model::LineupSpot>,
+}
+
+/// FotMob starter → [`LineupSpot`] from `horizontalLayout` (`x` = depth, `y` = side,
+/// `y` high = right; verified on Audax Italiano–Palestino, 29-nov-2026: RB y = 0.875).
+fn lineup_spot(m: &Value) -> Option<crate::model::LineupSpot> {
+    let layout = m.get("horizontalLayout")?;
+    let depth = layout.get("x").and_then(Value::as_f64)? as f32;
+    let side = layout.get("y").and_then(Value::as_f64)? as f32;
+    let name = trimmed(m.get("name"));
+    if name.is_empty() {
+        return None;
+    }
+    let usual_line = m
+        .get("usualPlayingPositionId")
+        .and_then(Value::as_i64)
+        .filter(|v| (0..=3).contains(v))
+        .map(|v| v as u8)
+        .or_else(|| {
+            // positionId 11 is the goalkeeper on FotMob
+            (m.get("positionId").and_then(Value::as_i64) == Some(11)).then_some(0)
+        });
+    Some(crate::model::LineupSpot {
+        name,
+        source_id: m.get("id").and_then(Value::as_i64),
+        depth,
+        side,
+        usual_line,
+        captain: m.get("isCaptain").and_then(Value::as_bool) == Some(true),
+    })
 }
 
 static NEXT_DATA_SELECTOR: LazyLock<Selector> =
@@ -941,10 +973,16 @@ pub(crate) fn lineup_from_match_page_checked(
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let spots: Vec<crate::model::LineupSpot> = team
+                        .get("starters")
+                        .and_then(Value::as_array)
+                        .map(|arr| arr.iter().filter_map(lineup_spot).collect())
+                        .unwrap_or_default();
                     if formation.is_some() || !starters.is_empty() {
                         return Some(MatchLineup {
                             formation,
                             starters,
+                            spots,
                         });
                     }
                 }
@@ -955,5 +993,6 @@ pub(crate) fn lineup_from_match_page_checked(
     formation_from_match_page(html, team_names).map(|f| MatchLineup {
         formation: Some(f),
         starters: Vec::new(),
+        spots: Vec::new(),
     })
 }

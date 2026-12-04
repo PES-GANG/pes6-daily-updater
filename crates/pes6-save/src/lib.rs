@@ -8,6 +8,7 @@ pub mod league;
 pub mod nationality;
 pub mod option_file;
 pub mod player;
+pub mod real_lineup;
 pub mod squad;
 
 pub use club::{CLUB_TOTAL, Pes6Club};

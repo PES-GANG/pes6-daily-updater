@@ -498,7 +498,42 @@ pub struct SquadSnapshot {
     /// falling back to the last recorded / position-derived formation.
     #[serde(default)]
     pub tactics_recent: bool,
+    /// Last match played with the club's usual formation (among its last 5), with every
+    /// starter's pitch location: the XI and formation are copied from it.
+    #[serde(default)]
+    pub reference_lineup: Option<RealLineup>,
 }
+
+/// One starter of a real match lineup with his location on the pitch.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LineupSpot {
+    pub name: String,
+    /// Source player id (FotMob or Transfermarkt), when known.
+    #[serde(default)]
+    pub source_id: Option<i64>,
+    /// 0 = own goal line … 1 = opponent's goal line.
+    pub depth: f32,
+    /// 0 = left touchline … 1 = right touchline (team's point of view).
+    pub side: f32,
+    /// Usual line: 0 GK, 1 DEF, 2 MID, 3 FWD.
+    #[serde(default)]
+    pub usual_line: Option<u8>,
+    #[serde(default)]
+    pub captain: bool,
+}
+
+// Locations are finite numbers parsed from JSON, never NaN.
+impl Eq for LineupSpot {}
+
+/// The real lineup of one match, used as the club's reference XI.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RealLineup {
+    pub match_url: String,
+    pub formation: Option<String>,
+    pub players: Vec<LineupSpot>,
+}
+
+impl Eq for RealLineup {}
 
 /// Current captain marker extracted from a club's live team payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

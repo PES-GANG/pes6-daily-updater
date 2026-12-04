@@ -2,7 +2,7 @@
 //! and Starting XI + bench optimization.
 
 use crate::club::CLUB_TOTAL;
-use crate::player::{Pes6Position, compute_overall, has_position};
+use crate::player::{Pes6Position, has_position};
 use crate::squad::{
     CLUB_SQUAD_SIZE, club_form_squad, club_num_base, club_slot_base, normalize_club_slots,
 };
@@ -122,8 +122,8 @@ pub fn preset_for_formation(name: &str) -> Option<[FormationSlot; 10]> {
             s(7, 11, 63),  // RCB
             s(8, 15, 16),  // LB
             s(9, 15, 88),  // RB
-            s(11, 21, 41), // LDM
-            s(13, 21, 63), // RDM
+            s(10, 18, 41), // LDM
+            s(14, 18, 63), // RDM
             s(22, 31, 20), // LM
             s(26, 32, 52), // AM
             s(23, 31, 84), // RM
@@ -138,8 +138,8 @@ pub fn preset_for_formation(name: &str) -> Option<[FormationSlot; 10]> {
             s(21, 23, 62), // RCM
             s(22, 29, 22), // LM
             s(23, 29, 82), // RM
-            s(37, 40, 41), // LCF
-            s(39, 40, 63), // RCF
+            s(36, 40, 41), // LCF
+            s(40, 40, 63), // RCF
         ]),
         "4-1-4-1" => Some([
             s(1, 11, 41),  // LCB
@@ -162,8 +162,8 @@ pub fn preset_for_formation(name: &str) -> Option<[FormationSlot; 10]> {
             s(12, 21, 52), // DM
             s(17, 28, 38), // LCM
             s(21, 28, 66), // RCM
-            s(37, 40, 41), // LCF
-            s(39, 40, 63), // RCF
+            s(36, 40, 41), // LCF
+            s(40, 40, 63), // RCF
         ]),
         "3-4-3" => Some([
             s(1, 12, 32),  // LCB
@@ -186,8 +186,8 @@ pub fn preset_for_formation(name: &str) -> Option<[FormationSlot; 10]> {
             s(12, 23, 52), // DM
             s(17, 28, 36), // LCM
             s(21, 28, 68), // RCM
-            s(37, 40, 41), // LCF
-            s(39, 40, 63), // RCF
+            s(36, 40, 41), // LCF
+            s(40, 40, 63), // RCF
         ]),
         "5-4-1" => Some([
             s(1, 11, 33),  // LCB
@@ -210,8 +210,8 @@ pub fn preset_for_formation(name: &str) -> Option<[FormationSlot; 10]> {
             s(17, 26, 35), // LCM
             s(21, 26, 69), // RCM
             s(26, 33, 52), // AM
-            s(37, 40, 41), // LCF
-            s(39, 40, 63), // RCF
+            s(36, 40, 41), // LCF
+            s(40, 40, 63), // RCF
         ]),
         _ => generic_formation(&norm),
     }
@@ -301,7 +301,7 @@ fn generic_formation(norm: &str) -> Option<[FormationSlot; 10]> {
     // Front line
     match forwards {
         1 => out.push(s(38, 41, 52)),
-        2 => out.extend([s(37, 40, 41), s(39, 40, 63)]),
+        2 => out.extend([s(36, 40, 41), s(40, 40, 63)]),
         _ => out.extend([s(29, 37, 22), s(38, 41, 52), s(30, 37, 82)]),
     }
 
@@ -316,14 +316,16 @@ pub fn apply_club_formation(data: &mut [u8], club_idx: usize, formation_name: &s
     let Some(slots) = preset_for_formation(formation_name) else {
         return false;
     };
-    let form_sq = club_form_squad(club_idx);
-    set_pos(data, form_sq, 0, 0, 0); // GK
+    let mut places = [crate::real_lineup::Place { pos_code: 0, x: 4, y: 52 }; 11];
     for (idx, slot) in slots.iter().enumerate() {
-        let i = idx + 1;
-        set_pos(data, form_sq, 0, i, slot.pos_code);
-        set_xy(data, form_sq, 0, i, slot.x, slot.y);
+        places[idx + 1] = crate::real_lineup::Place {
+            pos_code: slot.pos_code,
+            x: slot.x,
+            y: slot.y,
+        };
     }
-    true
+    // Same formation in A, B and C, with neutral attack/defence arrows.
+    crate::real_lineup::write_formation_abc(data, club_idx, &places)
 }
 
 /// Set a club's captain by `player_id` (only if the player is in the Starting XI `0..11`).
@@ -399,53 +401,18 @@ pub fn optimize_club_lineup_with_starters(
     // Precompute fit score matrix: fit[slot][member_idx]
     let n = members.len();
     let mut fit = vec![vec![0i32; n]; 11];
-    for (slot, (&pos, &y)) in target_positions.iter().zip(target_y.iter()).enumerate() {
+    for (slot, &y) in target_y.iter().enumerate() {
         for (mi, &(pid, _)) in members.iter().enumerate() {
-            let is_gk = has_position(data, pid, Pes6Position::Gk);
-            let reg = crate::player::Pes6Position::from_reg_code(crate::player::get_stat(
-                data,
-                pid,
-                crate::player::fields::REG_POS,
-            ) as u8)
-            .unwrap_or(Pes6Position::Cm);
-            let natural = has_position(data, pid, pos);
-            let ov = i32::from(compute_overall(data, pid, pos));
-            let left_footed = crate::player::get_stat(data, pid, crate::player::fields::FOOT) == 1;
+            let place = crate::real_lineup::Place {
+                pos_code: if slot == 0 { 0 } else { get_pos(data, form_sq, 0, slot) },
+                x: 0,
+                y,
+            };
             // Players who actually started the club's recent matches must make the XI:
-            // the bonus outweighs any position/overall difference against bench players,
-            // while position fit still decides *where* each real starter plays (and a
-            // GK is still never placed outfield, nor an outfielder in goal).
+            // the bonus outweighs any position/overall difference against bench players.
             let real_starter_bonus = if starter_set.contains(&pid) { 1000 } else { 0 };
-
-            let pos_bonus = if pos == Pes6Position::Gk {
-                if reg == Pes6Position::Gk {
-                    1500
-                } else if is_gk {
-                    1200
-                } else {
-                    -1000
-                }
-            } else if is_gk {
-                -2000 // never put a GK outfield
-            } else if reg == pos {
-                320
-            } else if natural {
-                200
-            } else {
-                // Penalize cross-line mismatches (e.g., CF playing CB)
-                0
-            };
-
-            // Side bonus for wide slots (y <= 30 = left flank, y >= 74 = right flank)
-            let side_bonus = if y <= 30 {
-                if left_footed { 14 } else { 0 }
-            } else if y >= 74 {
-                if !left_footed { 14 } else { 0 }
-            } else {
-                0
-            };
-
-            fit[slot][mi] = ov + pos_bonus + side_bonus + real_starter_bonus;
+            // registered/natural position + overall + preferred side (left/right)
+            fit[slot][mi] = crate::real_lineup::place_fit(data, pid, &place) + real_starter_bonus;
         }
     }
 

@@ -359,6 +359,26 @@ impl OptionFile {
         formation::apply_club_formation(&mut self.data, club_idx, formation_name)
     }
 
+    /// Write a formation built from a real lineup to A, B and C (neutral arrows).
+    pub fn write_formation_abc(
+        &mut self,
+        club_idx: usize,
+        places: &[crate::real_lineup::Place; 11],
+    ) -> bool {
+        crate::real_lineup::write_formation_abc(&mut self.data, club_idx, places)
+    }
+
+    /// Put the real starters in their exact places, sort the bench and set the captain.
+    pub fn write_real_lineup(
+        &mut self,
+        club_idx: usize,
+        places: &[crate::real_lineup::Place; 11],
+        starters: &[Option<u16>; 11],
+        captain: Option<u16>,
+    ) -> bool {
+        crate::real_lineup::write_real_lineup(&mut self.data, club_idx, places, starters, captain)
+    }
+
     pub fn optimize_lineup(&mut self, club_idx: usize, preferred_captain: Option<u16>) -> bool {
         formation::optimize_club_lineup(&mut self.data, club_idx, preferred_captain)
     }

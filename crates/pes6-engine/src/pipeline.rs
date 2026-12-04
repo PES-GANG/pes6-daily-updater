@@ -1024,27 +1024,27 @@ pub async fn run_update(
             }
         }
 
-        // Apply real formation
-        if options.formations {
-            if let Some(ref form) = snap.formation {
-                if of.apply_formation(club_idx, form) {
-                    report
-                        .formations_updated
-                        .push(format!(
-                            "{pes6_club_name}: {form}{}",
-                            if snap.formation_source_url.contains("sofascore.") {
-                                " (SofaScore, últimos partidos)"
-                            } else if snap.formation_source_url.ends_with("#last-recorded") {
-                                " (última registrada en Transfermarkt)"
-                            } else if snap.formation_source_url.ends_with("#derived-from-starters") {
-                                " (deducida de las posiciones del XI)"
-                            } else {
-                                ""
-                            }
-                        ));
-                }
-            }
-        }
+        // Reference XI: the last match played with the usual formation, with every
+        // starter's real pitch location → exact PES 6 formation and places.
+        let real = if options.formations && options.lineups {
+            snap.reference_lineup
+                .as_ref()
+                .filter(|r| r.players.len() == 11)
+                .and_then(|r| {
+                    let spots: Vec<pes6_save::real_lineup::PitchSpot> = r
+                        .players
+                        .iter()
+                        .map(|p| pes6_save::real_lineup::PitchSpot {
+                            depth: p.depth,
+                            side: p.side,
+                            usual_line: p.usual_line,
+                        })
+                        .collect();
+                    pes6_save::real_lineup::build_real_formation(&spots).map(|f| (r, f))
+                })
+        } else {
+            None
+        };
 
         // Resolve captain ID if available
         let captain_id = if options.captains {
@@ -1061,37 +1061,98 @@ pub async fn run_update(
             None
         };
 
-        // Resolve real starter IDs from FotMob's last lineup (if present)
-        let mut real_starter_ids: Vec<u16> = Vec::new();
-        for sname in &snap.last_starters {
-            if let Some(pid) = match_starter_name(sname, &target_member_ids) {
-                if !real_starter_ids.contains(&pid) {
-                    real_starter_ids.push(pid);
+        if let Some((r, rf)) = &real {
+            if of.write_formation_abc(club_idx, &rf.places) {
+                report.formations_updated.push(format!(
+                    "{pes6_club_name}: {} (once real del partido {})",
+                    rf.label(),
+                    r.match_url
+                ));
+            }
+            let mut starters: [Option<u16>; 11] = [None; 11];
+            for k in 0..11 {
+                let p = &r.players[rf.order[k]];
+                starters[k] = match_starter_name(&p.name, &target_member_ids);
+                if starters[k].is_none() {
+                    report.skipped_items.push(format!(
+                        "{pes6_club_name}: titular real \"{}\" no está en el plantel; se usó el mejor del plantel para ese puesto",
+                        p.name
+                    ));
                 }
             }
-        }
-
-        // Optimize Starting XI + bench (using real starter hints + 2-opt positional refinement)
-        if options.lineups {
-            if of.optimize_lineup_with_starters(club_idx, captain_id, &real_starter_ids) {
+            let lineup_captain = r
+                .players
+                .iter()
+                .find(|p| p.captain)
+                .and_then(|p| match_starter_name(&p.name, &target_member_ids));
+            let cap = if options.captains {
+                captain_id.or(lineup_captain)
+            } else {
+                None
+            };
+            if of.write_real_lineup(club_idx, &rf.places, &starters, cap) {
                 report.lineups_optimized += 1;
+                if let Some(cid) = cap {
+                    let cname = of.player(cid).map(|p| p.name).unwrap_or_default();
+                    report
+                        .captains_updated
+                        .push(format!("{pes6_club_name}: {cname}"));
+                }
             }
-        } else if let Some(cid) = captain_id {
-            if of.set_captain(club_idx, cid) {
-                let cname = of.player(cid).map(|p| p.name).unwrap_or_default();
-                report
-                    .captains_updated
-                    .push(format!("{pes6_club_name}: {cname}"));
+        } else {
+        // Apply real formation
+            if options.formations {
+                if let Some(ref form) = snap.formation {
+                    if of.apply_formation(club_idx, form) {
+                        report
+                            .formations_updated
+                            .push(format!(
+                                "{pes6_club_name}: {form}{}",
+                                if snap.formation_source_url.contains("sofascore.") {
+                                    " (SofaScore, últimos partidos)"
+                                } else if snap.formation_source_url.ends_with("#last-recorded") {
+                                    " (última registrada en Transfermarkt)"
+                                } else if snap.formation_source_url.ends_with("#derived-from-starters") {
+                                    " (deducida de las posiciones del XI)"
+                                } else {
+                                    ""
+                                }
+                            ));
+                    }
+                }
             }
-        }
-
-        if options.lineups {
-            if let Some(cid) = captain_id {
+        // Resolve real starter IDs from FotMob's last lineup (if present)
+            let mut real_starter_ids: Vec<u16> = Vec::new();
+            for sname in &snap.last_starters {
+                if let Some(pid) = match_starter_name(sname, &target_member_ids) {
+                    if !real_starter_ids.contains(&pid) {
+                        real_starter_ids.push(pid);
+                    }
+                }
+            }
+    
+            // Optimize Starting XI + bench (using real starter hints + 2-opt positional refinement)
+            if options.lineups {
+                if of.optimize_lineup_with_starters(club_idx, captain_id, &real_starter_ids) {
+                    report.lineups_optimized += 1;
+                }
+            } else if let Some(cid) = captain_id {
                 if of.set_captain(club_idx, cid) {
                     let cname = of.player(cid).map(|p| p.name).unwrap_or_default();
                     report
                         .captains_updated
                         .push(format!("{pes6_club_name}: {cname}"));
+                }
+            }
+    
+            if options.lineups {
+                if let Some(cid) = captain_id {
+                    if of.set_captain(club_idx, cid) {
+                        let cname = of.player(cid).map(|p| p.name).unwrap_or_default();
+                        report
+                            .captains_updated
+                            .push(format!("{pes6_club_name}: {cname}"));
+                    }
                 }
             }
         }

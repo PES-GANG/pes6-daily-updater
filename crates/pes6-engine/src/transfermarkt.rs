@@ -77,7 +77,7 @@ pub fn save_transfermarkt_clubs(map: &HashMap<String, TransfermarktClubRef>) {
 fn tm_cache_path(verein_id: i64) -> PathBuf {
     cache_dir()
         .join("transfermarkt")
-        .join(format!("tm_v9_{verein_id}.json"))
+        .join(format!("tm_v10_{verein_id}.json"))
 }
 
 fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<TransfermarktClubResult> {
@@ -574,7 +574,19 @@ fn parse_fixtures_summary_html(html_str: &str) -> FixturesSummary {
 
 /// Extract a club's formation and starting XI Transfermarkt player IDs from a
 /// Transfermarkt match report page (`/spielbericht/index/spielbericht/<id>`).
+#[cfg_attr(not(test), allow(dead_code))]
 fn parse_tm_match_report_lineup(html_str: &str, verein_id: &str) -> (Option<String>, Vec<String>) {
+    let (f, ids, _) = parse_tm_match_report_lineup_spots(html_str, verein_id);
+    (f, ids)
+}
+
+/// Like [`parse_tm_match_report_lineup`], plus every starter's pitch location from the
+/// pitch drawing (`formation-player-container style="top: T%; left: L%"`, team attacking
+/// upwards: depth = 1 - T/100, side = (L + 10)/100 with the right touchline at 1).
+fn parse_tm_match_report_lineup_spots(
+    html_str: &str,
+    verein_id: &str,
+) -> (Option<String>, Vec<String>, Vec<fl_sources::model::LineupSpot>) {
     let form_re = Regex::new(r"^\s*([345]-[1-5]-[1-5](?:-[1-3])?)\b").expect("static regex");
     let player_re =
         Regex::new(r#"<span class="formation-number-name"[^>]*>\s*<a[^>]*href="([^"]*)"#)
@@ -612,9 +624,39 @@ fn parse_tm_match_report_lineup(html_str: &str, verein_id: &str) -> (Option<Stri
                 }
             }
         }
-        return (formation, starter_ids);
+        let pos_re = Regex::new(r"top:\s*([\d.]+)%;\s*left:\s*([\d.]+)%").expect("static regex");
+        let link_re = Regex::new(r#"<a[^>]*href="([^"]*/profil/spieler/\d+)"[^>]*>([^<]*)</a>"#)
+            .expect("static regex");
+        let mut spots = Vec::new();
+        for piece in pitch.split("formation-player-container").skip(1) {
+            let Some(pc) = pos_re.captures(piece) else { continue };
+            let Some(lc) = link_re.captures(piece) else { continue };
+            let (Ok(top), Ok(left)) = (pc[1].parse::<f32>(), pc[2].parse::<f32>()) else {
+                continue;
+            };
+            let name = lc[2].trim().to_owned();
+            if name.is_empty() {
+                continue;
+            }
+            spots.push(fl_sources::model::LineupSpot {
+                name,
+                source_id: extract_tm_player_id(&lc[1]).and_then(|p| p.parse().ok()),
+                depth: ((100.0 - top) / 100.0).clamp(0.0, 1.0),
+                side: ((left + 10.0) / 100.0).clamp(0.0, 1.0),
+                usual_line: None,
+                captain: piece.contains("kapitaenicon"),
+            });
+        }
+        // The deepest player is the goalkeeper.
+        if let Some(gk) = spots
+            .iter_mut()
+            .min_by(|a, b| a.depth.total_cmp(&b.depth))
+        {
+            gk.usual_line = Some(0);
+        }
+        return (formation, starter_ids, spots);
     }
-    (None, Vec::new())
+    (None, Vec::new(), Vec::new())
 }
 
 /// Build a `D-M-(A)-F` formation from the Transfermarkt positions of the 10 outfield
@@ -1273,6 +1315,8 @@ pub async fn fetch_transfermarkt_club(
         });
 
     let mut recent_starters: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut located: Vec<(usize, String, Option<String>, Vec<fl_sources::model::LineupSpot>)> =
+        Vec::new();
     if want_formation && !fix_summary.recent_match_urls.is_empty() {
         let futs = fix_summary.recent_match_urls.iter().map(|url| {
             let req = Request::get(url).headers(headers);
@@ -1284,8 +1328,16 @@ pub async fn fetch_transfermarkt_club(
             let Some(resp) = resp else {
                 continue;
             };
-            let (form, starter_ids) =
-                parse_tm_match_report_lineup(&resp.text(), &tm_ref.verein_id.to_string());
+            let (form, starter_ids, spots) =
+                parse_tm_match_report_lineup_spots(&resp.text(), &tm_ref.verein_id.to_string());
+            if spots.len() == 11 {
+                located.push((
+                    match_idx,
+                    fix_summary.recent_match_urls.get(match_idx).cloned().unwrap_or_default(),
+                    form.clone(),
+                    spots,
+                ));
+            }
             if let Some(f) = form {
                 match_forms.push(f);
             }
@@ -1314,6 +1366,34 @@ pub async fn fetch_transfermarkt_club(
         return None;
     }
     let tactics_recent = !recent_starters.is_empty();
+    // Reference XI: the most recent report played with the usual formation.
+    located.sort_by_key(|(idx, _, _, _)| *idx);
+    let mut reference_lineup = located
+        .iter()
+        .find(|(_, _, f, _)| fix_summary.modal_formation.is_some() && f == &fix_summary.modal_formation)
+        .or_else(|| located.first())
+        .map(|(_, url, f, spots)| fl_sources::model::RealLineup {
+            match_url: url.clone(),
+            formation: f.clone(),
+            players: spots.clone(),
+        });
+    // Usual line from the squad (the pitch only shows surnames).
+    if let Some(r) = reference_lineup.as_mut() {
+        for spot in r.players.iter_mut().filter(|s| s.usual_line.is_none()) {
+            let key = fl_text::fold_text(&spot.name);
+            let found = members.iter().find(|m| {
+                let n = fl_text::fold_text(&m.player_name);
+                n == key || n.ends_with(&format!(" {key}"))
+            });
+            spot.usual_line = found.and_then(|m| match m.position.as_str() {
+                "GK" => Some(0),
+                "DEF" => Some(1),
+                "MID" => Some(2),
+                "FWD" => Some(3),
+                _ => None,
+            });
+        }
+    }
     let mut formation_derived = false;
     let mut formation_stale = false;
     if want_formation && fix_summary.modal_formation.is_none() {
@@ -1358,6 +1438,7 @@ pub async fn fetch_transfermarkt_club(
             last_starters,
             club_tier_ovr: Some(club_tier_ovr),
             tactics_recent,
+            reference_lineup,
         },
         captain,
         context_label,
@@ -1545,6 +1626,12 @@ mod tests {
         let (form, starters) = parse_tm_match_report_lineup(html, "71953");
         assert_eq!(form.as_deref(), Some("4-3-3"));
         assert_eq!(starters, vec!["622351".to_owned(), "842555".to_owned()]);
+        let (_, _, spots) = parse_tm_match_report_lineup_spots(html, "71953");
+        assert_eq!(spots.len(), 2);
+        assert_eq!(spots[0].name, "Echave");
+        assert_eq!(spots[0].usual_line, Some(0), "deepest = goalkeeper");
+        assert!((spots[0].depth - 0.20).abs() < 1e-4);
+        assert!((spots[1].side - 0.38).abs() < 1e-4);
     }
 
     #[test]

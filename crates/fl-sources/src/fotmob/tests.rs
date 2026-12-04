@@ -655,6 +655,7 @@ fn lineup_from_match_page_extracts_next_data_formation_and_starters() {
     }</script></head><body></body></html>"#;
     let lineup = lineup_from_match_page(html, 42, &["Club 42".to_owned()]).unwrap();
     assert_eq!(lineup.formation.as_deref(), Some("4-3-3"));
+    assert!(lineup.spots.is_empty(), "no horizontalLayout in this fixture");
     assert_eq!(
         lineup.starters,
         vec!["GK One".to_owned(), "CB Two".to_owned()]
@@ -1074,4 +1075,36 @@ fn merge_upgrades_transfermarkt_ids_from_either_side() {
         ),
         (Some(5), Some(6))
     );
+}
+
+#[test]
+fn lineup_spots_come_from_horizontal_layout() {
+    // Shape of FotMob's match page for Audax Italiano–Palestino (29-nov-2026).
+    let html = r#"<html><head><script id="__NEXT_DATA__" type="application/json">{
+        "props": {"pageProps": {"general": {"matchId": "1000013281"}, "content": {"lineup": {
+            "homeTeam": {"id": 1, "name": "Audax Italiano", "formation": "4-4-2", "starters": []},
+            "awayTeam": {"id": 6455, "name": "Palestino", "formation": "4-2-3-1", "starters": [
+                {"id": 172971, "name": "Sebastián Pérez", "positionId": 11, "usualPlayingPositionId": 0,
+                 "isCaptain": true, "horizontalLayout": {"x": 0.1, "y": 0.5}},
+                {"id": 2, "name": "Ian Garguez", "positionId": 32, "usualPlayingPositionId": 1,
+                 "horizontalLayout": {"x": 0.292, "y": 0.875}},
+                {"id": 3, "name": "César Munder", "positionId": 87, "usualPlayingPositionId": 3,
+                 "horizontalLayout": {"x": 0.678, "y": 0.163}}
+            ]}
+        }}}}
+    }</script></head><body></body></html>"#;
+    let lineup = super::parse::lineup_from_match_page_checked(
+        html,
+        6455,
+        &["Palestino".to_owned()],
+        Some(1000013281),
+    )
+    .unwrap();
+    assert_eq!(lineup.formation.as_deref(), Some("4-2-3-1"));
+    assert_eq!(lineup.spots.len(), 3);
+    assert!(lineup.spots[0].captain && lineup.spots[0].usual_line == Some(0));
+    assert!(lineup.spots[1].side > 0.8, "right back on the right");
+    assert!(lineup.spots[2].side < 0.2 && lineup.spots[2].usual_line == Some(3));
+    // another match id rendered → rejected
+    assert!(super::parse::lineup_from_match_page_checked(html, 6455, &[], Some(1)).is_none());
 }
