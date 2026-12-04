@@ -77,7 +77,7 @@ pub fn save_transfermarkt_clubs(map: &HashMap<String, TransfermarktClubRef>) {
 fn tm_cache_path(verein_id: i64) -> PathBuf {
     cache_dir()
         .join("transfermarkt")
-        .join(format!("tm_v7_{verein_id}.json"))
+        .join(format!("tm_v8_{verein_id}.json"))
 }
 
 fn read_cached_tm(path: &Path, ttl: StdDuration) -> Option<TransfermarktClubResult> {
@@ -532,11 +532,16 @@ fn parse_fixtures_summary_html(html_str: &str) -> FixturesSummary {
         .take(5)
         .filter_map(|(f, _)| f.as_deref())
         .collect();
+    // Only the last 5 played matches count. Lower leagues (e.g. Chile's Segunda, CL2F)
+    // have a formation on Transfermarkt for very few matches; falling back to the whole
+    // season picked one stale entry from months ago (usually 4-2-3-1) for most clubs.
+    // When none of the last 5 has one, the formation is derived from the XI instead.
+    let _ = &all_forms;
     let modal_formation = if !last_5_forms.is_empty() {
         // Iterate oldest -> newest among the last 5 so ties break to most recent.
         pick_modal_formation(last_5_forms.into_iter().rev())
     } else {
-        pick_modal_formation(all_forms.iter().map(String::as_str))
+        None
     };
 
     let recent_match_urls: Vec<String> = played_rows
@@ -590,7 +595,10 @@ fn parse_tm_match_report_lineup(html_str: &str, verein_id: &str) -> (Option<Stri
         let chunk_end = positions.get(n + 1).copied().unwrap_or(html_str.len());
         let chunk = &html_str[pos + marker.len()..chunk_end];
         let formation = form_re.captures(chunk).map(|c| c[1].to_owned());
-        let pitch_end = chunk.find("Substitutes").unwrap_or(chunk.len());
+        // "Substitutes" is the header of the column right next to "Starting Line-up:",
+        // so cutting there left an empty pitch (0 starters). Bench players are listed in
+        // the `bench-table` (no `formation-number-name`), so cut there instead.
+        let pitch_end = chunk.find("bench-table").unwrap_or(chunk.len());
         let pitch = &chunk[..pitch_end];
         let mut starter_ids = Vec::new();
         for caps in player_re.captures_iter(pitch) {
@@ -603,6 +611,48 @@ fn parse_tm_match_report_lineup(html_str: &str, verein_id: &str) -> (Option<Stri
         return (formation, starter_ids);
     }
     (None, Vec::new())
+}
+
+/// Build a `D-M-(A)-F` formation from the Transfermarkt positions of the 10 outfield
+/// starters (codes from [`map_tm_position`]: CB/LB/RB, CDM, CM/LM/RM, CAM, LW/RW, ST/SS).
+fn formation_from_positions(codes: &[&str]) -> Option<String> {
+    if codes.len() != 10 {
+        return None;
+    }
+    let count = |set: &[&str]| codes.iter().filter(|c| set.contains(c)).count();
+    let d = count(&["CB", "LB", "RB"]);
+    let dm = count(&["CDM"]);
+    let cm = count(&["CM", "LM", "RM"]);
+    let am = count(&["CAM"]);
+    let w = count(&["LW", "RW"]);
+    let f = count(&["ST", "SS"]);
+    if !(3..=5).contains(&d) {
+        return None;
+    }
+    let groups: Vec<usize> = if f == 0 {
+        // No pure striker: the most advanced line acts as the front line.
+        vec![d, dm + cm, am + w]
+    } else if w >= 2 && am == 0 {
+        // Two wingers next to the striker(s): 4-3-3 / 3-4-3 style.
+        vec![d, dm + cm, w + f]
+    } else if am + w > 0 {
+        // Attacking line behind the striker(s): 4-2-3-1 / 4-4-1-1 / 3-4-2-1 style.
+        vec![d, dm + cm, am + w, f]
+    } else {
+        vec![d, dm + cm, f]
+    };
+    let groups: Vec<usize> = groups.into_iter().filter(|&g| g > 0).collect();
+    let last = *groups.last()?;
+    if groups.len() < 3 || last > 3 || groups.iter().any(|&g| g > 5) || groups.iter().sum::<usize>() != 10 {
+        return None;
+    }
+    Some(
+        groups
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join("-"),
+    )
 }
 
 struct RawPlayerRow {
@@ -1203,8 +1253,23 @@ pub async fn fetch_transfermarkt_club(
     if members.is_empty() {
         return None;
     }
+    let mut formation_derived = false;
+    if want_formation && fix_summary.modal_formation.is_none() {
+        let codes: Vec<&str> = last_starters
+            .iter()
+            .filter_map(|name| members.iter().find(|m| &m.player_name == name))
+            .filter(|m| m.position != "GK")
+            .map(|m| m.extra_positions.first().map(String::as_str).unwrap_or("CM"))
+            .collect();
+        if let Some(f) = formation_from_positions(&codes) {
+            fix_summary.modal_formation = Some(f);
+            formation_derived = true;
+        }
+    }
 
-    let formation_source_url = if fix_summary.modal_formation.is_some() {
+    let formation_source_url = if formation_derived {
+        format!("{fix_url}#derived-from-starters")
+    } else if fix_summary.modal_formation.is_some() {
         fix_url
     } else {
         String::new()
@@ -1394,6 +1459,65 @@ mod tests {
     }
 
     #[test]
+    fn parse_match_report_lineup_real_layout_substitutes_header_next_to_formation() {
+        // Real Transfermarkt markup (Lota Schwager 2-1 Atlético Colina, 8-nov-2026):
+        // the "Substitutes" column header comes right after "Starting Line-up:".
+        let html = r#"
+        <div><a title="Atlético Colina" class="sb-vereinslink" href="/ac-colina/startseite/verein/71953/saison_id/2025">Atlético Colina</a></div>
+        <div class="row"><div class="formation-subtitle"> Starting Line-up: 4-3-3 Attacking </div>
+        <div class="unterueberschrift"> Substitutes </div></div>
+        <div class="large-7 columns">
+          <div class="formation-player-container" style="top: 80%; left: 40%;"><span class="formation-number-name"> <a href="/juan-jose-echave/profil/spieler/622351">Echave</a> </span></div>
+          <div class="formation-player-container" style="top: 63%; left: 28%;"><span class="formation-number-name"> <a href="/ignacio-mesina/profil/spieler/842555">Mesina</a> </span></div>
+        </div>
+        <table class="bench-table"><tr><td><a href="/x/profil/spieler/1">Bench Guy</a></td></tr></table>"#;
+        let (form, starters) = parse_tm_match_report_lineup(html, "71953");
+        assert_eq!(form.as_deref(), Some("4-3-3"));
+        assert_eq!(starters, vec!["622351".to_owned(), "842555".to_owned()]);
+    }
+
+    #[test]
+    fn fixtures_without_recent_formation_do_not_fall_back_to_old_season_entries() {
+        let html = r#"<div class="responsive-table"><table><tbody>
+            <tr><td>1</td><td class="zentriert">4-2-3-1</td><td><a href="/spielbericht/index/spielbericht/1">1:0</a></td></tr>
+            <tr><td>2</td><td></td><td><a href="/spielbericht/index/spielbericht/2">1:1</a></td></tr>
+            <tr><td>3</td><td></td><td><a href="/spielbericht/index/spielbericht/3">0:2</a></td></tr>
+            <tr><td>4</td><td></td><td><a href="/spielbericht/index/spielbericht/4">2:1</a></td></tr>
+            <tr><td>5</td><td></td><td><a href="/spielbericht/index/spielbericht/5">0:0</a></td></tr>
+            <tr><td>6</td><td></td><td><a href="/spielbericht/index/spielbericht/6">3:1</a></td></tr>
+        </tbody></table></div>"#;
+        let summary = parse_fixtures_summary_html(html);
+        assert_eq!(summary.modal_formation, None);
+        assert_eq!(summary.recent_match_urls.len(), 5);
+    }
+
+    #[test]
+    fn formation_is_derived_from_starter_positions() {
+        let f = |c: &[&str]| formation_from_positions(c);
+        assert_eq!(
+            f(&["CB", "CB", "LB", "RB", "CDM", "CM", "CM", "LW", "RW", "ST"]).as_deref(),
+            Some("4-3-3")
+        );
+        assert_eq!(
+            f(&["CB", "CB", "LB", "RB", "CDM", "CDM", "LM", "CAM", "RM", "ST"]).as_deref(),
+            Some("4-4-1-1")
+        );
+        assert_eq!(
+            f(&["CB", "CB", "LB", "RB", "CDM", "CDM", "CAM", "LW", "RW", "ST"]).as_deref(),
+            Some("4-2-3-1")
+        );
+        assert_eq!(
+            f(&["CB", "CB", "CB", "LM", "RM", "CM", "CM", "CAM", "CAM", "ST"]).as_deref(),
+            Some("3-4-2-1")
+        );
+        assert_eq!(
+            f(&["CB", "CB", "LB", "RB", "CM", "CM", "LM", "RM", "ST", "ST"]).as_deref(),
+            Some("4-4-2")
+        );
+        assert_eq!(f(&["CB", "CB", "CB", "CB", "CB", "CB", "CM", "CM", "ST", "ST"]), None);
+    }
+
+    #[test]
     fn parse_match_report_lineup_away_team_ignores_page_header_links() {
         // Match header links both clubs right above the HOME lineup box: the away club
         // (985) must still get its own box, not the home team's XI/formation.
@@ -1440,8 +1564,9 @@ mod tests {
             <div class="formation-player-container">
                 <span class="formation-number-name"><a href="/cf/profil/spieler/202">Striker</a></span>
             </div>
-            <div>Substitutes</div>
+            <table class="bench-table"><tr><td>
             <span class="formation-number-name"><a href="/sub/profil/spieler/999">Sub</a></span>
+            </td></tr></table>
         </div>"#;
         let (form, starters) = parse_tm_match_report_lineup(html, "985");
         assert_eq!(form.as_deref(), Some("4-2-3-1"));
