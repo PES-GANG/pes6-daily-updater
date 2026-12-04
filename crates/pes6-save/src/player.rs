@@ -1023,13 +1023,31 @@ pub fn adjust_player_stats(data: &mut [u8], id: u16, adj: &StatsAdjustment) -> b
     let reg_pos = Pes6Position::from_reg_code(get_stat(data, id, fields::REG_POS) as u8)
         .unwrap_or(Pes6Position::Cm);
 
+    // The player's own level before this pass. The profile bonuses below (goals, assists,
+    // mentality, stamina, age, height...) are recomputed on every run, so as plain deltas they
+    // piled up run after run (teamwork/mentality/stamina +10 in a few days, 4-dic-2026). They
+    // now only move a stat within a band around this level, so repeating a run changes nothing.
+    let anchor = i32::from(compute_overall(data, id, reg_pos));
+    let ceil = anchor + BONUS_BAND_UP;
+    let floor = anchor - BONUS_BAND_DOWN;
+
     let mut changed = false;
-    let mut bump = |field: StatField, delta: i8| {
+    // `capped`: profile bonus, kept inside [floor, ceil] (never pushes a stat that is already
+    // beyond the band further out). Not capped: the core recalibration toward the target OVR.
+    let mut bump = |field: StatField, delta: i8, capped: bool| {
         if delta == 0 {
             return;
         }
         let cur = get_stat(data, id, field) as i32;
-        let next = (cur + i32::from(delta)).clamp(45, 96) as u16;
+        let mut next = cur + i32::from(delta);
+        if capped {
+            next = if delta > 0 {
+                next.min(ceil.max(cur))
+            } else {
+                next.max(floor.min(cur))
+            };
+        }
+        let next = next.clamp(45, 96) as u16;
         if next != cur as u16 {
             set_stat(data, id, field, next);
             changed = true;
@@ -1104,7 +1122,7 @@ pub fn adjust_player_stats(data: &mut [u8], id: u16, adj: &StatsAdjustment) -> b
             ],
         };
         for &f in core_fields {
-            bump(f, core);
+            bump(f, core, false);
         }
         // When a club changed division / was recalibrated (|core| >= 6), scale secondary stats too
         // so the full PES 6 OVR reaches the new division level in a single pass.
@@ -1148,7 +1166,7 @@ pub fn adjust_player_stats(data: &mut [u8], id: u16, adj: &StatsAdjustment) -> b
             };
             for &f in all_fields {
                 if !core_fields.contains(&f) {
-                    bump(f, sec);
+                    bump(f, sec, false);
                 }
             }
         }
@@ -1156,54 +1174,54 @@ pub fn adjust_player_stats(data: &mut [u8], id: u16, adj: &StatsAdjustment) -> b
 
     if adj.shooting_bonus != 0 && !reg_pos.is_goalkeeper() {
         let s = adj.shooting_bonus.clamp(-2, 3);
-        bump(fields::ATTACK, s);
-        bump(fields::SHOT_ACC, s);
-        bump(fields::SHOT_TEC, s);
+        bump(fields::ATTACK, s, true);
+        bump(fields::SHOT_ACC, s, true);
+        bump(fields::SHOT_TEC, s, true);
     }
     if adj.passing_bonus != 0 && !reg_pos.is_goalkeeper() {
         let p = adj.passing_bonus.clamp(-2, 3);
-        bump(fields::S_PASS_ACC, p);
-        bump(fields::L_PASS_ACC, p);
-        bump(fields::TECHNIQUE, p);
+        bump(fields::S_PASS_ACC, p, true);
+        bump(fields::L_PASS_ACC, p, true);
+        bump(fields::TECHNIQUE, p, true);
     }
     if adj.aggression_bonus != 0 {
-        bump(fields::AGGRESSION, adj.aggression_bonus.clamp(0, 2));
+        bump(fields::AGGRESSION, adj.aggression_bonus.clamp(0, 2), true);
     }
     if adj.pace_delta != 0 && !reg_pos.is_goalkeeper() {
         let pd = adj.pace_delta.clamp(-2, 2);
-        bump(fields::SPEED, pd);
-        bump(fields::ACCEL, pd);
-        bump(fields::STAMINA, pd);
+        bump(fields::SPEED, pd, true);
+        bump(fields::ACCEL, pd, true);
+        bump(fields::STAMINA, pd, true);
     }
     if adj.mentality_bonus != 0 {
         let m = adj.mentality_bonus.clamp(-2, 3);
-        bump(fields::MENTALITY, m);
-        bump(fields::TEAMWORK, m);
+        bump(fields::MENTALITY, m, true);
+        bump(fields::TEAMWORK, m, true);
     }
     if adj.stamina_bonus != 0 {
-        bump(fields::STAMINA, adj.stamina_bonus.clamp(-2, 3));
+        bump(fields::STAMINA, adj.stamina_bonus.clamp(-2, 3), true);
     }
     if adj.agility_bonus != 0 && !reg_pos.is_goalkeeper() {
         let a = adj.agility_bonus.clamp(-2, 3);
-        bump(fields::AGILITY, a);
-        bump(fields::ACCEL, a.clamp(-1, 2));
-        bump(fields::DRIB_SPE, a.clamp(-1, 2));
+        bump(fields::AGILITY, a, true);
+        bump(fields::ACCEL, a.clamp(-1, 2), true);
+        bump(fields::DRIB_SPE, a.clamp(-1, 2), true);
     }
     if adj.defence_bonus != 0 {
         let d = adj.defence_bonus.clamp(-1, 2);
         if reg_pos.is_goalkeeper() {
-            bump(fields::GK_SKILLS, d);
-            bump(fields::RESPONSE, d);
+            bump(fields::GK_SKILLS, d, true);
+            bump(fields::RESPONSE, d, true);
         } else {
-            bump(fields::DEFENCE, d);
-            bump(fields::RESPONSE, d);
+            bump(fields::DEFENCE, d, true);
+            bump(fields::RESPONSE, d, true);
         }
     }
     if adj.physical_bonus != 0 {
         let ph = adj.physical_bonus.clamp(-2, 3);
-        bump(fields::BALANCE, ph);
-        bump(fields::HEADING, ph);
-        bump(fields::JUMP, ph.clamp(-1, 2));
+        bump(fields::BALANCE, ph, true);
+        bump(fields::HEADING, ph, true);
+        bump(fields::JUMP, ph.clamp(-1, 2), true);
     }
     if adj.both_footed {
         set_stat(data, id, fields::WFA, 6); // 7/8
@@ -1215,4 +1233,43 @@ pub fn adjust_player_stats(data: &mut [u8], id: u16, adj: &StatsAdjustment) -> b
         set_stat(data, id, fields::ABILITY_EDITED, 1);
     }
     changed
+}
+
+/// How far above / below the player's own OVR the profile bonuses may take a stat.
+const BONUS_BAND_UP: i32 = 6;
+const BONUS_BAND_DOWN: i32 = 8;
+
+#[cfg(test)]
+mod bonus_band_tests {
+    use super::*;
+
+    /// Running the same profile bonus many times must not keep raising the stat.
+    #[test]
+    fn repeated_bonuses_do_not_pile_up() {
+        let mut data = vec![0u8; crate::OF_BYTE_LENGTH];
+        let id: u16 = 1500;
+        set_stat(&mut data, id, fields::REG_POS, 0); // keep whatever position code 0 maps to
+        for f in [
+            fields::ATTACK, fields::DEFENCE, fields::BALANCE, fields::STAMINA, fields::SPEED,
+            fields::ACCEL, fields::RESPONSE, fields::AGILITY, fields::DRIB_ACC, fields::DRIB_SPE,
+            fields::S_PASS_ACC, fields::S_PASS_SPE, fields::L_PASS_ACC, fields::L_PASS_SPE,
+            fields::SHOT_ACC, fields::SHOT_POW, fields::SHOT_TEC, fields::FK_ACC, fields::SWERVE,
+            fields::HEADING, fields::JUMP, fields::TEAMWORK, fields::TECHNIQUE,
+            fields::AGGRESSION, fields::MENTALITY, fields::GK_SKILLS,
+        ] {
+            set_stat(&mut data, id, f, 66);
+        }
+        let adj = StatsAdjustment {
+            mentality_bonus: 2,
+            stamina_bonus: 2,
+            ..StatsAdjustment::default()
+        };
+        for _ in 0..20 {
+            adjust_player_stats(&mut data, id, &adj);
+        }
+        let men = get_stat(&data, id, fields::MENTALITY);
+        let sta = get_stat(&data, id, fields::STAMINA);
+        assert!(men <= 66 + 8, "mentality {men}");
+        assert!(sta <= 66 + 8, "stamina {sta}");
+    }
 }
