@@ -6,8 +6,8 @@
 //!
 //! 1. pairs the same match across sources (same day ± 1, or ≥ 8 shared starters when
 //!    a source gives no date), never two lineups of one source in the same match;
-//! 2. pairs the same player across sources (folded names, token-set similarity,
-//!    one-to-one, best pair first: "Á. Brereton" = "Ben Brereton Díaz");
+//! 2. pairs the same player across sources (folded names, token-set similarity, initials that must fit,
+//!    one-to-one, best pair first: "B. Brereton" = "Ben Brereton Díaz");
 //! 3. votes, weighting each source by its reliability ([`source_weight`]):
 //!    * formation: weighted majority, ties to the most reliable source;
 //!    * Starting XI: weighted majority of the sources that have the match;
@@ -130,6 +130,16 @@ fn player_score(a: &str, b: &str) -> f64 {
     }
     if ka == kb {
         return 100.0;
+    }
+    // Initials must fit: "Diaz L." is Lucas Díaz, never Gonzalo Díaz.
+    let initials_fit = |short: &str, long: &str| {
+        short
+            .split(' ')
+            .filter(|t| t.chars().count() == 1)
+            .all(|i| long.split(' ').any(|t| t.chars().count() > 1 && t.starts_with(i)))
+    };
+    if !initials_fit(&ka, &kb) || !initials_fit(&kb, &ka) {
+        return 0.0;
     }
     let shares_token = ka
         .split(' ')
@@ -505,10 +515,15 @@ mod tests {
 
     #[test]
     fn names_are_paired_across_spellings() {
-        assert!(player_score("Á. Brereton", "Ben Brereton Díaz") >= SAME_PLAYER_SCORE);
+        assert!(player_score("B. Brereton", "Ben Brereton Díaz") >= SAME_PLAYER_SCORE);
+        assert_eq!(player_score("Á. Brereton", "Ben Brereton Díaz"), 0.0);
         assert!(player_score("Óscar Opazo", "Oscar Opazo") >= 99.0);
         assert!(player_score("Nicolás Fernández", "Leonardo Fernández") < SAME_PLAYER_SCORE);
         assert_eq!(player_score("Pavez", "Isla"), 0.0);
+        // Flashscore-style "Surname I." names of two players with the same surname.
+        assert!(player_score("Diaz L.", "Lucas Díaz") >= SAME_PLAYER_SCORE);
+        assert_eq!(player_score("Diaz G.", "Lucas Díaz"), 0.0);
+        assert!(player_score("Vidal A.", "Arturo Vidal") >= SAME_PLAYER_SCORE);
     }
 
     #[test]
