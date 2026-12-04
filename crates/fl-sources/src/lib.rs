@@ -28,3 +28,6 @@ mod test_support;
 
 #[cfg(test)]
 mod live_smoke;
+
+#[cfg(test)]
+mod live_lineups;
